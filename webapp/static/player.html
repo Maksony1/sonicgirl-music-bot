@@ -256,11 +256,47 @@
     }
 
     .status-note {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
       text-align: center;
       font-size: 12px;
       color: var(--muted);
       margin-top: 8px;
-      min-height: 16px;
+      min-height: 18px;
+    }
+
+    .mini-wave {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      height: 12px;
+    }
+
+    .mini-wave span {
+      width: 2.5px;
+      height: 4px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, var(--cyan), var(--pink));
+      animation: wavePulse 0.8s ease-in-out infinite alternate;
+    }
+
+    .mini-wave span:nth-child(2) { animation-delay: 0.15s; }
+    .mini-wave span:nth-child(3) { animation-delay: 0.3s; }
+    .mini-wave span:nth-child(4) { animation-delay: 0.45s; }
+
+    @keyframes wavePulse {
+      from { height: 3px; opacity: 0.55; }
+      to { height: 12px; opacity: 1; }
+    }
+
+    .anim-dots {
+      display: inline-block;
+      width: 14px;
+      text-align: left;
+      color: var(--cyan);
+      font-weight: 700;
     }
 
     .tabs {
@@ -529,6 +565,35 @@
     let isSeeking = false;
     let currentTrackId = null;
     let rafId = null;
+    let statusDotsTimer = null;
+
+    function setStatus(text, isLoading = false) {
+      if (statusDotsTimer) {
+        clearInterval(statusDotsTimer);
+        statusDotsTimer = null;
+      }
+      if (!text) {
+        statusNote.innerHTML = "";
+        return;
+      }
+      if (!isLoading) {
+        statusNote.textContent = text;
+        return;
+      }
+      const frames = ["...", "..", ".", ".."];
+      let idx = 0;
+      statusNote.innerHTML = `<span class="mini-wave"><span></span><span></span><span></span><span></span></span><span>${escapeHtml(text)}<span class="anim-dots">${frames[0]}</span></span>`;
+      const dotsEl = statusNote.querySelector(".anim-dots");
+      statusDotsTimer = setInterval(() => {
+        if (!dotsEl || !dotsEl.isConnected) {
+          clearInterval(statusDotsTimer);
+          statusDotsTimer = null;
+          return;
+        }
+        idx = (idx + 1) % frames.length;
+        dotsEl.textContent = frames[idx];
+      }, 300);
+    }
 
     function fmtTime(sec) {
       if (!isFinite(sec) || sec < 0) return "0:00";
@@ -765,22 +830,30 @@
         seekBar.max = audio.duration;
         durTime.textContent = fmtTime(audio.duration);
       }
-      statusNote.textContent = "";
+      setStatus("");
     });
 
     audio.addEventListener("waiting", () => {
-      statusNote.textContent = "⏳ Буферизація аудіо...";
+      setStatus("Буферизація аудіо", true);
     });
 
     audio.addEventListener("canplay", () => {
-      statusNote.textContent = "";
+      setStatus("");
+    });
+
+    audio.addEventListener("playing", () => {
+      setStatus("");
+    });
+
+    audio.addEventListener("error", () => {
+      setStatus("Не вдалося завантажити аудіо.");
     });
 
     playBtn.addEventListener("click", () => {
       if (!audio.src) return;
       if (audio.paused) {
         audio.play().catch(() => {
-          statusNote.textContent = "Натисни ▶ ще раз для запуску звуку.";
+          setStatus("Натисни ▶ ще раз для запуску звуку.");
         });
       } else {
         audio.pause();
@@ -811,12 +884,13 @@
 
     async function loadTrack(trackId, autoplay = false) {
       currentTrackId = trackId;
-      statusNote.textContent = "⏳ Завантажую трек і синхронний текст...";
+      lyricsViewMode = "synced";
+      setStatus("Завантажую трек і синхронний текст", true);
       try {
         const resp = await fetch(`/api/track/${trackId}`);
         const data = await resp.json();
         if (data.error) {
-          statusNote.textContent = "Трек не знайдено.";
+          setStatus("Трек не знайдено.");
           return;
         }
 
@@ -842,13 +916,14 @@
         renderSimilarPanel(data.similar);
         renderLinksPanel(data);
         loadLibrary();
-        statusNote.textContent = "";
+        setStatus("");
       } catch (err) {
-        statusNote.textContent = "Помилка завантаження треку.";
+        setStatus("Помилка завантаження треку.");
       }
     }
 
     (async () => {
+      setStatus("Завантажую трек і синхронний текст", true);
       const params = new URLSearchParams(window.location.search);
       const paramId = parseInt(params.get("track_id") || "", 10);
       const firstLibId = await loadLibrary();
@@ -856,6 +931,7 @@
       if (startId) {
         await loadTrack(startId, false);
       } else {
+        setStatus("");
         trackTitle.textContent = "Немає треків";
         trackArtist.textContent = "Знайди пісню в боті!";
       }
