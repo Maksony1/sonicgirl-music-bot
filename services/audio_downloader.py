@@ -265,11 +265,16 @@ def _download_sync(
     diag_events: list[str] | None = None,
 ) -> DownloadedAudio | None:
     TMP_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + 38.0
+    deadline = time.monotonic() + 50.0
+    clean_title = re.sub(r"\s*[\(\[].*?[\)\]]", "", title).strip() or title.split("(")[0].strip()
     search_variants = [
         ("YouTube", f"ytsearch5:{artist} - {title}"),
         ("SoundCloud", f"scsearch8:{artist} - {title}"),
     ]
+    if clean_title.lower() != title.lower():
+        search_variants.append(("SoundCloud", f"scsearch8:{artist} - {clean_title}"))
+    if len(clean_title.split()) >= 2:
+        search_variants.append(("SoundCloud", f"scsearch6:{clean_title}"))
 
     fallback_silenced: DownloadedAudio | None = None
     fallback_silence_end: float = 0.0
