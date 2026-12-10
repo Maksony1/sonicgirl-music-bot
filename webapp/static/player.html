@@ -418,6 +418,22 @@
       color: var(--cyan);
       margin-bottom: 8px;
       opacity: 0.85;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .mini-toggle {
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(0, 229, 255, 0.25);
+      color: #e0f2fe;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
     }
   </style>
 </head>
@@ -541,19 +557,24 @@
       });
     });
 
+    let lyricsViewMode = "synced";
+
     function renderLyricsPanel(data) {
       const box = panels.lyrics;
       syncedLines = data.synced_lines || [];
       activeLineIdx = -1;
 
-      if (syncedLines.length > 0) {
+      if (syncedLines.length > 0 && lyricsViewMode === "synced") {
         const htmlLines = syncedLines
           .map(
             (item, idx) =>
               `<div class="lyric-line" data-idx="${idx}" data-time="${item.time}">${escapeHtml(item.text)}</div>`
           )
           .join("");
-        box.innerHTML = `<div class="hint-tip">✨ Натисни на будь-який рядок, щоб перемотати трек туди</div>${htmlLines}`;
+        const switchBtn = data.lyrics
+          ? `<button id="toggleLyricsMode" class="mini-toggle" type="button">📄 Повний текст</button>`
+          : "";
+        box.innerHTML = `<div class="hint-tip"><span>✨ Натисни рядок для перемотки</span>${switchBtn}</div>${htmlLines}`;
         box.querySelectorAll(".lyric-line").forEach((el) => {
           el.addEventListener("click", () => {
             const t = parseFloat(el.dataset.time || "0");
@@ -564,8 +585,26 @@
             }
           });
         });
+        const btn = document.getElementById("toggleLyricsMode");
+        if (btn) {
+          btn.addEventListener("click", () => {
+            lyricsViewMode = "plain";
+            renderLyricsPanel(data);
+          });
+        }
       } else if (data.lyrics) {
-        box.innerHTML = `<div class="hint-tip">📄 Текст пісні (без таймкодів)</div><div class="plain-lyrics">${escapeHtml(data.lyrics)}</div>`;
+        const switchBtn = syncedLines.length > 0
+          ? `<button id="toggleLyricsMode" class="mini-toggle" type="button">🎤 Караоке</button>`
+          : "";
+        box.innerHTML = `<div class="hint-tip"><span>📄 Повний текст пісні</span>${switchBtn}</div><div class="plain-lyrics">${escapeHtml(data.lyrics)}</div>`;
+        const btn = document.getElementById("toggleLyricsMode");
+        if (btn) {
+          btn.addEventListener("click", () => {
+            lyricsViewMode = "synced";
+            renderLyricsPanel(data);
+            syncLyricsFrame();
+          });
+        }
       } else {
         box.innerHTML = `<div class="plain-lyrics" style="color: var(--muted);">😔 Текст для цього треку не знайдено.</div>`;
       }

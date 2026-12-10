@@ -233,6 +233,61 @@ def parse_lrc_lines(synced_lrc: str) -> list[tuple[float, str]]:
     return parsed
 
 
+def group_short_lrc_lines(
+    lines: list[tuple[float, str]],
+    *,
+    max_chars: int = 44,
+    max_gap_sec: float = 2.6,
+) -> list[tuple[float, str]]:
+    """Merge fragmented 1-3 word LRC lines into natural readable sentences."""
+    if len(lines) < 4:
+        return lines
+
+    # Only merge aggressively when the track actually uses fragmented short lines
+    non_empty = [txt for _, txt in lines if txt != "🎵 •••"]
+    if not non_empty:
+        return lines
+    avg_len = sum(len(t) for t in non_empty) / len(non_empty)
+    if avg_len >= 28:
+        return lines
+
+    grouped: list[tuple[float, str]] = []
+    cur_start, cur_text = lines[0]
+    cur_last_ts = cur_start
+
+    for ts, text in lines[1:]:
+        is_music_marker = text == "🎵 •••" or cur_text == "🎵 •••"
+        cur_is_short = len(cur_text) < 26 or len(cur_text.split()) < 4
+        fits_length = len(cur_text) + 1 + len(text) <= max_chars
+        close_in_time = (ts - cur_last_ts) <= max_gap_sec
+        ends_sentence = cur_text.endswith((".", "!", "?"))
+
+        if (
+            not is_music_marker
+            and not ends_sentence
+            and cur_is_short
+            and fits_length
+            and close_in_time
+        ):
+            joiner = " " if cur_text.endswith((",", "—", "-")) else ", " if len(cur_text.split()) >= 2 and len(text.split()) >= 2 else " "
+            # Lowercase simple continuation words when merged with space
+            next_part = text
+            if joiner == " " and len(next_part) > 1 and next_part[0].isupper() and not next_part[:2].isupper():
+                next_part = next_part[0].lower() + next_part[1:]
+            elif joiner == ", " and len(next_part) > 1 and next_part[0].isupper() and not next_part[:2].isupper():
+                next_part = next_part[0].lower() + next_part[1:]
+            cur_text = f"{cur_text}{joiner}{next_part}"
+            cur_last_ts = ts
+        else:
+            grouped.append((cur_start, cur_text))
+            cur_start = ts
+            cur_text = text
+            cur_last_ts = ts
+
+    grouped.append((cur_start, cur_text))
+    return grouped
+
+
 async def fetch_lyrics_fallback(artist: str, title: str) -> str | None:
     """Fetch lyrics via LRCLIB first, then lyrics.ovh public API."""
     from urllib.parse import quote

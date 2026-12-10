@@ -29,6 +29,7 @@ from services.shazam_service import (
     fetch_lrclib_lyrics,
     fetch_lyrics_by_shazam_key,
     fetch_lyrics_fallback,
+    group_short_lrc_lines,
     parse_lrc_lines,
 )
 
@@ -222,9 +223,10 @@ async def handle_track_detail(request: web.Request) -> web.Response:
         if not plain:
             plain = await fetch_lyrics_fallback(track.artist, track.title)
 
+        parsed_lrc = group_short_lrc_lines(parse_lrc_lines(synced_lrc or ""))
         synced_lines = [
             {"time": round(ts, 2), "text": line}
-            for ts, line in parse_lrc_lines(synced_lrc or "")
+            for ts, line in parsed_lrc
         ]
         if not plain and synced_lines:
             plain = "\n".join(item["text"] for item in synced_lines)
