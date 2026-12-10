@@ -64,6 +64,7 @@ async def _ensure_local_audio(bot: Bot, track: Track) -> Path | None:
     """Ensure MP3 file exists locally in webapp_cache so FileResponse supports Range seeking."""
     _AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cached_path = _AUDIO_CACHE_DIR / f"track_{track.id}.mp3"
+    preview_path = _AUDIO_CACHE_DIR / f"track_{track.id}_preview.mp3"
 
     lock = _get_track_lock(track.id)
     async with lock:
@@ -80,13 +81,14 @@ async def _ensure_local_audio(bot: Bot, track: Track) -> Path | None:
                     await bot.download_file(tg_file.file_path, destination=tmp_path)
                     if tmp_path.exists() and tmp_path.stat().st_size > 10_000:
                         tmp_path.replace(cached_path)
+                        preview_path.unlink(missing_ok=True)
                         _prune_audio_cache()
                         return cached_path
                     tmp_path.unlink(missing_ok=True)
             except Exception as exc:
                 logger.warning("Failed to fetch Telegram file for track=%s: %s", track.id, exc)
 
-        # 2. Download via yt-dlp (YouTube Official Audio -> SoundCloud)
+        # 2. Download via yt-dlp (YouTube -> SoundCloud)
         downloaded = await download_track_mp3(
             track.artist,
             track.title,
@@ -95,12 +97,17 @@ async def _ensure_local_audio(bot: Bot, track: Track) -> Path | None:
         if downloaded is not None:
             try:
                 shutil.copy2(downloaded.file_path, cached_path)
+                preview_path.unlink(missing_ok=True)
                 _prune_audio_cache()
                 return cached_path
             finally:
                 cleanup_work_dir(downloaded.work_dir)
 
-        # 3. Fallback to 30s preview (refreshing expired Deezer URLs or falling back to iTunes)
+        # 3. Fallback to 30s preview stored separately so it never poisons full-track cache
+        if preview_path.exists() and preview_path.stat().st_size > 5_000:
+            preview_path.touch()
+            return preview_path
+
         preview_bytes = await fetch_fresh_preview_bytes(
             track.preview_url,
             deezer_id=track.deezer_id,
@@ -108,9 +115,9 @@ async def _ensure_local_audio(bot: Bot, track: Track) -> Path | None:
             title=track.title,
         )
         if preview_bytes:
-            cached_path.write_bytes(preview_bytes)
+            preview_path.write_bytes(preview_bytes)
             _prune_audio_cache()
-            return cached_path
+            return preview_path
 
     return None
 
@@ -337,6 +344,49 @@ async def handle_track_audio(request: web.Request) -> web.StreamResponse:
     )
 
 
+async def handle_diag_audio(request: web.Request) -> web.Response:
+    """Diagnostic endpoint to inspect yt-dlp / ffmpeg / SoundCloud behavior on host."""
+    try:
+        track_id = int(request.match_info["track_id"])
+    except ValueError:
+        return web.json_response({"error": "Invalid track_id"}, status=400)
+
+    async with async_session_factory() as session:
+        track = await get_track_by_id(session, track_id)
+    if track is None:
+        return web.json_response({"error": "Track not found"}, status=404)
+
+    import yt_dlp
+
+    diag: list[str] = []
+    res = await download_track_mp3(
+        track.artist,
+        track.title,
+        expected_duration_sec=track.duration_sec,
+        diag_events=diag,
+    )
+    ok = res is not None
+    dur = res.duration_sec if res else None
+    src = res.source_name if res else None
+    if res:
+        cleanup_work_dir(res.work_dir)
+    return web.json_response(
+        {
+            "track_id": track.id,
+            "artist": track.artist,
+            "title": track.title,
+            "expected_dur": track.duration_sec,
+            "yt_dlp": yt_dlp.version.__version__,
+            "node": bool(shutil.which("node")),
+            "ffmpeg": bool(shutil.which("ffmpeg")),
+            "ok": ok,
+            "source": src,
+            "downloaded_dur": dur,
+            "events": diag,
+        }
+    )
+
+
 def create_webapp(bot: Bot) -> web.Application:
     """Build aiohttp web application serving the Telegram Mini App player and APIs."""
     app = web.Application()
@@ -349,4 +399,5 @@ def create_webapp(bot: Bot) -> web.Application:
     app.router.add_get("/api/track/{track_id}", handle_track_detail)
     app.router.add_post("/api/open_candidate", handle_open_candidate)
     app.router.add_get("/api/audio/{track_id}", handle_track_audio)
+    app.router.add_get("/api/diag_audio/{track_id}", handle_diag_audio)
     return app

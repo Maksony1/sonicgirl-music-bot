@@ -178,6 +178,28 @@ def _score_entry(
     return score
 
 
+def _probe_audio_duration(mp3_path: Path) -> int | None:
+    """Measure real audio file duration in seconds via ffprobe."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(mp3_path),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=8, check=False)
+        val = (proc.stdout or "").strip()
+        if val:
+            return max(1, int(float(val)))
+    except Exception:
+        pass
+    return None
+
+
 def _detect_leading_silence_end(mp3_path: Path) -> float | None:
     """Return silence_end seconds if audio begins with >= 4s of silence."""
     cmd = [
@@ -240,6 +262,7 @@ def _download_sync(
     title: str,
     max_duration_sec: int,
     expected_duration_sec: int | None,
+    diag_events: list[str] | None = None,
 ) -> DownloadedAudio | None:
     TMP_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 38.0
@@ -253,8 +276,13 @@ def _download_sync(
     tried_urls: set[str] = set()
     youtube_blocked = False
 
+    def _log_diag(msg: str) -> None:
+        if diag_events is not None:
+            diag_events.append(msg)
+
     for source_name, search_query in search_variants:
         if time.monotonic() >= deadline:
+            _log_diag(f"{source_name}: deadline reached")
             break
         if source_name == "YouTube" and youtube_blocked:
             continue
@@ -281,8 +309,10 @@ def _download_sync(
                     )
                     if sc is not None:
                         scored.append((sc, entry))
+            _log_diag(f"{source_name} search '{search_query}' -> {len(scored)} scored")
         except Exception as exc:
             logger.warning("%s search failed for '%s - %s': %s", source_name, artist, title, exc)
+            _log_diag(f"{source_name} search ERROR: {str(exc)[:180]}")
             continue
 
         if not scored:
@@ -292,6 +322,7 @@ def _download_sync(
         max_candidates = 2 if source_name == "YouTube" else 3
         for _, chosen_entry in scored[:max_candidates]:
             if time.monotonic() >= deadline:
+                _log_diag(f"{source_name}: deadline during candidates")
                 break
             target_url = chosen_entry.get("webpage_url") or chosen_entry.get("url")
             if not target_url or target_url in tried_urls:
@@ -325,19 +356,35 @@ def _download_sync(
 
                 mp3_files = list(work_dir.glob("*.mp3"))
                 if not mp3_files:
+                    _log_diag(f"{source_name} no mp3 file produced for {target_url}")
                     cleanup_work_dir(work_dir)
                     continue
 
                 mp3_path = mp3_files[0]
                 if mp3_path.stat().st_size < 10_000:
+                    _log_diag(f"{source_name} file too small ({mp3_path.stat().st_size}B)")
                     cleanup_work_dir(work_dir)
                     continue
 
-                dur_val = dl_info.get("duration") if isinstance(dl_info, dict) else None
+                real_dur = _probe_audio_duration(mp3_path)
+                meta_dur = dl_info.get("duration") if isinstance(dl_info, dict) else None
+                dur_sec = real_dur or (int(meta_dur) if meta_dur else None)
+                if (
+                    expected_duration_sec
+                    and expected_duration_sec >= 90
+                    and dur_sec is not None
+                    and dur_sec < max(45, int(expected_duration_sec * 0.55))
+                ):
+                    _log_diag(
+                        f"{source_name} truncated/preview ({dur_sec}s vs expected {expected_duration_sec}s) for {target_url}"
+                    )
+                    cleanup_work_dir(work_dir)
+                    continue
+
                 candidate = DownloadedAudio(
                     file_path=mp3_path,
                     work_dir=work_dir,
-                    duration_sec=int(dur_val) if dur_val else None,
+                    duration_sec=dur_sec,
                     source_url=target_url,
                     source_name=source_name,
                 )
@@ -351,6 +398,7 @@ def _download_sync(
                         artist,
                         title,
                     )
+                    _log_diag(f"{source_name} leading silence {silence_end:.1f}s on {target_url}")
                     if fallback_silenced is None:
                         fallback_silenced = candidate
                         fallback_silence_end = silence_end
@@ -360,10 +408,12 @@ def _download_sync(
 
                 if fallback_silenced is not None:
                     cleanup_work_dir(fallback_silenced.work_dir)
+                _log_diag(f"{source_name} OK ({dur_sec}s) from {target_url}")
                 return candidate
             except Exception as exc:
                 err_low = str(exc).lower()
                 logger.warning("%s download failed for '%s - %s': %s", source_name, artist, title, exc)
+                _log_diag(f"{source_name} dl ERROR ({target_url}): {str(exc)[:200]}")
                 cleanup_work_dir(work_dir)
                 if source_name == "YouTube" and (
                     "confirm you" in err_low
@@ -390,6 +440,7 @@ async def download_track_mp3(
     title: str,
     *,
     expected_duration_sec: int | None = None,
+    diag_events: list[str] | None = None,
 ) -> DownloadedAudio | None:
     """Download a clean MP3 file in a worker thread with silence & quality checks."""
     return await asyncio.to_thread(
@@ -398,4 +449,5 @@ async def download_track_mp3(
         title,
         settings.max_audio_duration_sec,
         expected_duration_sec,
+        diag_events,
     )
