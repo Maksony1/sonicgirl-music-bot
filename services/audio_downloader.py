@@ -3,6 +3,7 @@ import logging
 import re
 import shutil
 import subprocess
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -89,6 +90,16 @@ def _score_entry(
         return None
 
     score = 0.0
+    core_title = req_title_low.split("(")[0].strip()
+    if core_title and core_title in entry_title:
+        score += 25.0
+    else:
+        req_words = [w for w in re.findall(r"[a-zа-яіїєґ0-9]+", core_title) if len(w) >= 3]
+        if req_words and any(w in entry_title for w in req_words):
+            score += 12.0
+        elif req_words:
+            score -= 35.0
+
     if " - topic" in uploader:
         score += 50.0
     if "official audio" in entry_title or "[audio]" in entry_title or "(audio)" in entry_title:
@@ -174,25 +185,32 @@ def _download_sync(
     expected_duration_sec: int | None,
 ) -> DownloadedAudio | None:
     TMP_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + 38.0
     search_variants = [
-        ("YouTube", f"ytsearch5:{artist} - {title} official audio"),
         ("YouTube", f"ytsearch5:{artist} - {title}"),
-        ("SoundCloud", f"scsearch5:{artist} - {title}"),
+        ("SoundCloud", f"scsearch4:{artist} - {title}"),
     ]
 
     fallback_silenced: DownloadedAudio | None = None
     fallback_silence_end: float = 0.0
     tried_urls: set[str] = set()
+    youtube_blocked = False
 
     for source_name, search_query in search_variants:
+        if time.monotonic() >= deadline:
+            break
+        if source_name == "YouTube" and youtube_blocked:
+            continue
+
         try:
             ydl_opts_info = {
                 "quiet": True,
                 "no_warnings": True,
                 "noplaylist": True,
                 "skip_download": True,
-                "extract_flat": False,
-                "socket_timeout": 15,
+                "extract_flat": "in_playlist" if source_name == "YouTube" else False,
+                "socket_timeout": 10,
+                "retries": 1,
             }
             scored: list[tuple[float, dict]] = []
             with yt_dlp.YoutubeDL(ydl_opts_info) as ydl:
@@ -215,6 +233,8 @@ def _download_sync(
 
         scored.sort(key=lambda item: item[0], reverse=True)
         for _, chosen_entry in scored[:2]:
+            if time.monotonic() >= deadline:
+                break
             target_url = chosen_entry.get("webpage_url") or chosen_entry.get("url")
             if not target_url or target_url in tried_urls:
                 continue
@@ -230,7 +250,10 @@ def _download_sync(
                     "no_warnings": True,
                     "noplaylist": True,
                     "max_filesize": 45 * 1024 * 1024,
-                    "socket_timeout": 20,
+                    "socket_timeout": 12,
+                    "retries": 1,
+                    "fragment_retries": 1,
+                    "extractor_retries": 1,
                     "postprocessors": [
                         {
                             "key": "FFmpegExtractAudio",
@@ -281,8 +304,17 @@ def _download_sync(
                     cleanup_work_dir(fallback_silenced.work_dir)
                 return candidate
             except Exception as exc:
+                err_low = str(exc).lower()
                 logger.warning("%s download failed for '%s - %s': %s", source_name, artist, title, exc)
                 cleanup_work_dir(work_dir)
+                if source_name == "YouTube" and (
+                    "confirm you" in err_low
+                    or "not a bot" in err_low
+                    or "sign in" in err_low
+                    or "403" in err_low
+                ):
+                    youtube_blocked = True
+                    break
 
     if fallback_silenced is not None:
         _trim_leading_silence(fallback_silenced.file_path, fallback_silence_end)

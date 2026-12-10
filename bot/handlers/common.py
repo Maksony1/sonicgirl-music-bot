@@ -5,7 +5,7 @@ import logging
 
 from aiogram import Bot
 from aiogram.enums import ChatAction
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile, FSInputFile, Message, User as TgUser
 
@@ -78,15 +78,17 @@ async def replace_tracked_message(
 async def _animate_loading_dots(
     msg: Message, base_text: str, *, parse_mode: str | None = "HTML"
 ) -> None:
-    """Animate trailing dots ('...' -> '..' -> '.' -> '..' -> '...') smoothly."""
+    """Animate trailing dots ('...' -> '..' -> '.' -> '..' -> '...') without hitting Telegram rate limits."""
     frames = ("..", ".", "..", "...")
     idx = 0
     while True:
-        await asyncio.sleep(0.45)
+        await asyncio.sleep(1.15)
         dots = frames[idx % len(frames)]
         idx += 1
         try:
             await msg.edit_text(f"{base_text}{dots}", parse_mode=parse_mode)
+        except TelegramRetryAfter as exc:
+            await asyncio.sleep(float(exc.retry_after) + 0.5)
         except TelegramBadRequest:
             pass
         except Exception:
@@ -241,13 +243,12 @@ async def send_track_audio_to_chat(bot: Bot, chat_id: int, track: Track) -> None
     """Send MP3 instantaneously from cache, or download once with animated loading."""
     if track.telegram_file_id:
         try:
-            links = await _ensure_track_platform_links(track)
             caption = build_audio_caption(
                 track,
                 cached=True,
-                apple_music_url=links["apple_music_url"],
-                spotify_url=links["spotify_url"],
-                youtube_url=links["youtube_url"],
+                apple_music_url=track.apple_music_url,
+                spotify_url=track.spotify_url,
+                youtube_url=track.youtube_url,
             )
             await bot.send_audio(
                 chat_id=chat_id,
@@ -279,9 +280,23 @@ async def send_track_audio_to_chat(bot: Bot, chat_id: int, track: Track) -> None
             expected_duration_sec=track.duration_sec,
         )
         if downloaded is not None:
-            links = await _ensure_track_platform_links(
-                track, known_youtube_url=downloaded.source_url
+            known_yt = (
+                downloaded.source_url
+                if downloaded.source_url
+                and ("youtube.com" in downloaded.source_url or "youtu.be" in downloaded.source_url)
+                else None
             )
+            try:
+                links = await asyncio.wait_for(
+                    _ensure_track_platform_links(track, known_youtube_url=downloaded.source_url),
+                    timeout=5.0,
+                )
+            except asyncio.TimeoutError:
+                links = {
+                    "apple_music_url": track.apple_music_url,
+                    "spotify_url": track.spotify_url,
+                    "youtube_url": track.youtube_url or known_yt,
+                }
             caption = build_audio_caption(
                 track,
                 cached=False,

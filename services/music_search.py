@@ -374,7 +374,8 @@ def _find_youtube_url_sync(artist: str, title: str) -> str | None:
         "no_warnings": True,
         "noplaylist": True,
         "skip_download": True,
-        "socket_timeout": 10,
+        "extract_flat": "in_playlist",
+        "socket_timeout": 6,
     }
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
