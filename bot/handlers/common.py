@@ -25,6 +25,7 @@ from services.audio_downloader import (
     cleanup_work_dir,
     download_bytes,
     download_track_mp3,
+    fetch_fresh_preview_bytes,
 )
 from services.music_search import resolve_platform_links
 
@@ -330,32 +331,46 @@ async def send_track_audio_to_chat(bot: Bot, chat_id: int, track: Track) -> None
                     )
             return
 
-        # Fallback: 30s preview from Deezer / iTunes / Shazam if full download failed
-        if track.preview_url:
-            preview_bytes = await download_bytes(track.preview_url, timeout_sec=10)
-            if preview_bytes:
-                links = await _ensure_track_platform_links(track)
-                caption = build_audio_caption(
-                    track,
-                    cached=False,
-                    apple_music_url=links["apple_music_url"],
-                    spotify_url=links["spotify_url"],
-                    youtube_url=links["youtube_url"],
-                    extra_note="<i>30-секундне прев’ю треку</i>",
+        # Fallback: 30s preview (refreshing expired Deezer URLs or falling back to iTunes)
+        preview_bytes = await fetch_fresh_preview_bytes(
+            track.preview_url,
+            deezer_id=track.deezer_id,
+            artist=track.artist,
+            title=track.title,
+        )
+        if preview_bytes:
+            try:
+                links = await asyncio.wait_for(
+                    _ensure_track_platform_links(track),
+                    timeout=4.0,
                 )
-                safe_name = f"{track.artist} - {track.title} (preview).mp3"[:64]
-                await bot.send_audio(
-                    chat_id=chat_id,
-                    audio=BufferedInputFile(preview_bytes, filename=safe_name),
-                    performer=track.artist,
-                    title=f"{track.title} (30s preview)",
-                    duration=30,
-                    caption=caption,
-                    parse_mode="HTML",
-                )
-                async with async_session_factory() as session:
-                    await record_play(session, track.id, from_cache=False)
-                return
+            except asyncio.TimeoutError:
+                links = {
+                    "apple_music_url": track.apple_music_url,
+                    "spotify_url": track.spotify_url,
+                    "youtube_url": track.youtube_url,
+                }
+            caption = build_audio_caption(
+                track,
+                cached=False,
+                apple_music_url=links["apple_music_url"],
+                spotify_url=links["spotify_url"],
+                youtube_url=links["youtube_url"],
+                extra_note="<i>30-секундне прев’ю треку</i>",
+            )
+            safe_name = f"{track.artist} - {track.title} (preview).mp3"[:64]
+            await bot.send_audio(
+                chat_id=chat_id,
+                audio=BufferedInputFile(preview_bytes, filename=safe_name),
+                performer=track.artist,
+                title=f"{track.title} (30s preview)",
+                duration=30,
+                caption=caption,
+                parse_mode="HTML",
+            )
+            async with async_session_factory() as session:
+                await record_play(session, track.id, from_cache=False)
+            return
 
         await bot.send_message(
             chat_id=chat_id,

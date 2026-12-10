@@ -57,6 +57,63 @@ async def download_bytes(url: str, timeout_sec: int = 12) -> bytes | None:
     return None
 
 
+async def fetch_fresh_preview_bytes(
+    stored_preview_url: str | None,
+    *,
+    deezer_id: int | None = None,
+    artist: str = "",
+    title: str = "",
+) -> bytes | None:
+    """Fetch 30s preview bytes, refreshing expired Deezer HMAC URLs or falling back to iTunes."""
+    if stored_preview_url:
+        data = await download_bytes(stored_preview_url, timeout_sec=8)
+        if data and len(data) > 5_000:
+            return data
+
+    timeout = aiohttp.ClientTimeout(total=8)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as http:
+            fresh_url: str | None = None
+            if deezer_id:
+                async with http.get(f"https://api.deezer.com/track/{deezer_id}") as resp:
+                    if resp.status == 200:
+                        fresh_url = (await resp.json()).get("preview")
+            if not fresh_url and artist and title:
+                async with http.get(
+                    "https://api.deezer.com/search",
+                    params={"q": f"{artist} {title}", "limit": "1"},
+                ) as resp:
+                    if resp.status == 200:
+                        items = (await resp.json()).get("data") or []
+                        if items:
+                            fresh_url = items[0].get("preview")
+            if fresh_url:
+                async with http.get(fresh_url) as r2:
+                    if r2.status == 200:
+                        raw = await r2.read()
+                        if len(raw) > 5_000:
+                            return raw
+
+            if artist and title:
+                async with http.get(
+                    "https://itunes.apple.com/search",
+                    params={"term": f"{artist} {title}", "media": "music", "entity": "song", "limit": "3"},
+                ) as resp:
+                    if resp.status == 200:
+                        results = (await resp.json(content_type=None)).get("results") or []
+                        for item in results:
+                            p_url = item.get("previewUrl")
+                            if p_url:
+                                async with http.get(p_url) as r3:
+                                    if r3.status == 200:
+                                        raw = await r3.read()
+                                        if len(raw) > 5_000:
+                                            return raw
+    except Exception as exc:
+        logger.warning("Fresh preview lookup failed for '%s - %s': %s", artist, title, exc)
+    return None
+
+
 def cleanup_work_dir(work_dir: Path | None) -> None:
     """Safely remove temporary download directory after sending to Telegram."""
     if work_dir and work_dir.exists():
@@ -232,7 +289,8 @@ def _download_sync(
             continue
 
         scored.sort(key=lambda item: item[0], reverse=True)
-        for _, chosen_entry in scored[:2]:
+        max_candidates = 2 if source_name == "YouTube" else 3
+        for _, chosen_entry in scored[:max_candidates]:
             if time.monotonic() >= deadline:
                 break
             target_url = chosen_entry.get("webpage_url") or chosen_entry.get("url")

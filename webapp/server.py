@@ -17,8 +17,8 @@ from database.repository import (
 )
 from services.audio_downloader import (
     cleanup_work_dir,
-    download_bytes,
     download_track_mp3,
+    fetch_fresh_preview_bytes,
 )
 from services.music_search import (
     enrich_track_meta,
@@ -100,13 +100,17 @@ async def _ensure_local_audio(bot: Bot, track: Track) -> Path | None:
             finally:
                 cleanup_work_dir(downloaded.work_dir)
 
-        # 3. Fallback to 30s preview URL
-        if track.preview_url:
-            preview_bytes = await download_bytes(track.preview_url, timeout_sec=10)
-            if preview_bytes and len(preview_bytes) > 5_000:
-                cached_path.write_bytes(preview_bytes)
-                _prune_audio_cache()
-                return cached_path
+        # 3. Fallback to 30s preview (refreshing expired Deezer URLs or falling back to iTunes)
+        preview_bytes = await fetch_fresh_preview_bytes(
+            track.preview_url,
+            deezer_id=track.deezer_id,
+            artist=track.artist,
+            title=track.title,
+        )
+        if preview_bytes:
+            cached_path.write_bytes(preview_bytes)
+            _prune_audio_cache()
+            return cached_path
 
     return None
 
