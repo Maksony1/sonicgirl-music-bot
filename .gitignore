@@ -1,0 +1,22 @@
+# Python & virtual environment
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environment & secrets
+.env
+
+# Logs & temporary downloads
+logs/*.log
+tmp_audio/
+*.mp3
+*.ogg
+*.m4a
+*.webm
+*.part
+
+# IDE
+.idea/
+.vscode/

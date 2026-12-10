@@ -1,0 +1,311 @@
+import asyncio
+import logging
+import re
+import shutil
+import subprocess
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+import aiohttp
+import yt_dlp
+
+from configs.config import TMP_AUDIO_DIR, settings
+
+logger = logging.getLogger(__name__)
+
+_UNWANTED_MODIFIERS = (
+    "slowed",
+    "reverb",
+    "sped up",
+    "nightcore",
+    "8d audio",
+    "karaoke",
+    "instrumental",
+    "cover",
+    "reaction",
+    "1 hour",
+    "loop",
+    "tiktok",
+)
+
+
+@dataclass
+class DownloadedAudio:
+    """Result of downloading an MP3 audio track via yt-dlp."""
+
+    file_path: Path
+    work_dir: Path
+    duration_sec: int | None
+    source_url: str | None
+    source_name: str
+
+
+async def download_bytes(url: str, timeout_sec: int = 12) -> bytes | None:
+    """Fetch remote bytes (e.g., cover image or 30s preview MP3) via aiohttp."""
+    if not url:
+        return None
+    timeout = aiohttp.ClientTimeout(total=timeout_sec)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as http:
+            async with http.get(url) as resp:
+                if resp.status == 200:
+                    return await resp.read()
+    except Exception as exc:
+        logger.warning("Failed to download bytes from %s: %s", url, exc)
+    return None
+
+
+def cleanup_work_dir(work_dir: Path | None) -> None:
+    """Safely remove temporary download directory after sending to Telegram."""
+    if work_dir and work_dir.exists():
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def _score_entry(
+    entry: dict,
+    *,
+    requested_title: str,
+    expected_duration_sec: int | None,
+    max_duration_sec: int,
+) -> float | None:
+    """Score a search result; return None to reject unsuitable uploads."""
+    if not entry or entry.get("is_live"):
+        return None
+
+    dur = entry.get("duration") or 0
+    if dur <= 35 or dur > max_duration_sec:
+        return None
+
+    entry_title = (entry.get("title") or "").lower()
+    uploader = (entry.get("uploader") or "").lower()
+    req_title_low = requested_title.lower()
+
+    # Reject slowed/reverb/nightcore/cover uploads unless explicitly requested
+    for mod in _UNWANTED_MODIFIERS:
+        if mod in entry_title and mod not in req_title_low:
+            return None
+    if "live" in entry_title and "live" not in req_title_low:
+        return None
+
+    score = 0.0
+    if " - topic" in uploader:
+        score += 50.0
+    if "official audio" in entry_title or "[audio]" in entry_title or "(audio)" in entry_title:
+        score += 30.0
+    if "official video" in entry_title or "music video" in entry_title:
+        score -= 10.0
+
+    if expected_duration_sec and expected_duration_sec > 0:
+        diff = abs(dur - expected_duration_sec)
+        if diff <= 8:
+            score += 40.0
+        elif diff <= 20:
+            score += 15.0
+        else:
+            score -= min(diff, 60)
+
+    if dur < 60:
+        score -= 15.0
+    return score
+
+
+def _detect_leading_silence_end(mp3_path: Path) -> float | None:
+    """Return silence_end seconds if audio begins with >= 4s of silence."""
+    cmd = [
+        "ffmpeg",
+        "-i",
+        str(mp3_path),
+        "-t",
+        "60",
+        "-af",
+        "silencedetect=noise=-38dB:d=4",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        stderr = proc.stderr or ""
+        start_match = re.search(r"silence_start:\s*([0-9.]+)", stderr)
+        end_match = re.search(r"silence_end:\s*([0-9.]+)", stderr)
+        if start_match and end_match:
+            s_start = float(start_match.group(1))
+            s_end = float(end_match.group(1))
+            if s_start <= 1.0 and (s_end - s_start) >= 4.0:
+                return s_end
+    except Exception as exc:
+        logger.warning("Silence detection failed: %s", exc)
+    return None
+
+
+def _trim_leading_silence(mp3_path: Path, cut_sec: float) -> Path:
+    """Trim leading silence in-place when no cleaner alternative exists."""
+    trimmed = mp3_path.with_name("trimmed.mp3")
+    offset = max(0.0, cut_sec - 0.3)
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-ss",
+        f"{offset:.2f}",
+        "-i",
+        str(mp3_path),
+        "-c",
+        "copy",
+        str(trimmed),
+    ]
+    proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=False)
+    if proc.returncode == 0 and trimmed.exists() and trimmed.stat().st_size > 10_000:
+        mp3_path.unlink(missing_ok=True)
+        trimmed.rename(mp3_path)
+    return mp3_path
+
+
+def _download_sync(
+    artist: str,
+    title: str,
+    max_duration_sec: int,
+    expected_duration_sec: int | None,
+) -> DownloadedAudio | None:
+    TMP_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    search_variants = [
+        ("YouTube", f"ytsearch5:{artist} - {title} official audio"),
+        ("YouTube", f"ytsearch5:{artist} - {title}"),
+        ("SoundCloud", f"scsearch5:{artist} - {title}"),
+    ]
+
+    fallback_silenced: DownloadedAudio | None = None
+    fallback_silence_end: float = 0.0
+    tried_urls: set[str] = set()
+
+    for source_name, search_query in search_variants:
+        try:
+            ydl_opts_info = {
+                "quiet": True,
+                "no_warnings": True,
+                "noplaylist": True,
+                "skip_download": True,
+                "extract_flat": False,
+                "socket_timeout": 15,
+            }
+            scored: list[tuple[float, dict]] = []
+            with yt_dlp.YoutubeDL(ydl_opts_info) as ydl:
+                info = ydl.extract_info(search_query, download=False)
+                for entry in (info.get("entries") or []) if isinstance(info, dict) else []:
+                    sc = _score_entry(
+                        entry,
+                        requested_title=title,
+                        expected_duration_sec=expected_duration_sec,
+                        max_duration_sec=max_duration_sec,
+                    )
+                    if sc is not None:
+                        scored.append((sc, entry))
+        except Exception as exc:
+            logger.warning("%s search failed for '%s - %s': %s", source_name, artist, title, exc)
+            continue
+
+        if not scored:
+            continue
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        for _, chosen_entry in scored[:2]:
+            target_url = chosen_entry.get("webpage_url") or chosen_entry.get("url")
+            if not target_url or target_url in tried_urls:
+                continue
+            tried_urls.add(target_url)
+
+            work_dir = TMP_AUDIO_DIR / uuid.uuid4().hex
+            work_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                ydl_opts_dl = {
+                    "format": "bestaudio/best",
+                    "outtmpl": str(work_dir / "track.%(ext)s"),
+                    "quiet": True,
+                    "no_warnings": True,
+                    "noplaylist": True,
+                    "max_filesize": 45 * 1024 * 1024,
+                    "socket_timeout": 20,
+                    "postprocessors": [
+                        {
+                            "key": "FFmpegExtractAudio",
+                            "preferredcodec": "mp3",
+                            "preferredquality": "192",
+                        }
+                    ],
+                }
+                with yt_dlp.YoutubeDL(ydl_opts_dl) as ydl:
+                    dl_info = ydl.extract_info(target_url, download=True)
+
+                mp3_files = list(work_dir.glob("*.mp3"))
+                if not mp3_files:
+                    cleanup_work_dir(work_dir)
+                    continue
+
+                mp3_path = mp3_files[0]
+                if mp3_path.stat().st_size < 10_000:
+                    cleanup_work_dir(work_dir)
+                    continue
+
+                dur_val = dl_info.get("duration") if isinstance(dl_info, dict) else None
+                candidate = DownloadedAudio(
+                    file_path=mp3_path,
+                    work_dir=work_dir,
+                    duration_sec=int(dur_val) if dur_val else None,
+                    source_url=target_url,
+                    source_name=source_name,
+                )
+
+                silence_end = _detect_leading_silence_end(mp3_path)
+                if silence_end is not None:
+                    logger.warning(
+                        "Detected %.1fs leading silence in %s result for '%s - %s'",
+                        silence_end,
+                        source_name,
+                        artist,
+                        title,
+                    )
+                    if fallback_silenced is None:
+                        fallback_silenced = candidate
+                        fallback_silence_end = silence_end
+                    else:
+                        cleanup_work_dir(work_dir)
+                    continue
+
+                if fallback_silenced is not None:
+                    cleanup_work_dir(fallback_silenced.work_dir)
+                return candidate
+            except Exception as exc:
+                logger.warning("%s download failed for '%s - %s': %s", source_name, artist, title, exc)
+                cleanup_work_dir(work_dir)
+
+    if fallback_silenced is not None:
+        _trim_leading_silence(fallback_silenced.file_path, fallback_silence_end)
+        if fallback_silenced.duration_sec:
+            fallback_silenced.duration_sec = max(
+                1, fallback_silenced.duration_sec - int(fallback_silence_end)
+            )
+        return fallback_silenced
+
+    return None
+
+
+async def download_track_mp3(
+    artist: str,
+    title: str,
+    *,
+    expected_duration_sec: int | None = None,
+) -> DownloadedAudio | None:
+    """Download a clean MP3 file in a worker thread with silence & quality checks."""
+    return await asyncio.to_thread(
+        _download_sync,
+        artist,
+        title,
+        settings.max_audio_duration_sec,
+        expected_duration_sec,
+    )
