@@ -268,7 +268,7 @@ def _download_sync(
     deadline = time.monotonic() + 38.0
     search_variants = [
         ("YouTube", f"ytsearch5:{artist} - {title}"),
-        ("SoundCloud", f"scsearch4:{artist} - {title}"),
+        ("SoundCloud", f"scsearch8:{artist} - {title}"),
     ]
 
     fallback_silenced: DownloadedAudio | None = None
@@ -293,6 +293,7 @@ def _download_sync(
                 "no_warnings": True,
                 "noplaylist": True,
                 "skip_download": True,
+                "ignoreerrors": True,
                 "extract_flat": "in_playlist" if source_name == "YouTube" else False,
                 "socket_timeout": 10,
                 "retries": 1,
