@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import html
 import logging
+import time
 
 from aiogram import Bot
 from aiogram.enums import ChatAction
@@ -77,17 +78,30 @@ async def replace_tracked_message(
 
 
 async def _animate_loading_dots(
-    msg: Message, base_text: str, *, parse_mode: str | None = "HTML"
+    msg: Message,
+    base_text: str,
+    *,
+    parse_mode: str | None = "HTML",
+    eta_sec: int | None = None,
 ) -> None:
-    """Animate trailing dots ('...' -> '..' -> '.' -> '..' -> '...') without hitting Telegram rate limits."""
+    """Animate trailing dots ('...' -> '..' -> '.') with optional live ETA countdown."""
     frames = ("..", ".", "..", "...")
     idx = 0
+    started = time.monotonic()
     while True:
         await asyncio.sleep(1.15)
         dots = frames[idx % len(frames)]
         idx += 1
+        if eta_sec is not None:
+            rem = max(0, int(eta_sec - (time.monotonic() - started)))
+            if rem > 2:
+                text = f"{base_text} (≈{rem} с){dots}"
+            else:
+                text = f"🎧 Майже готово, обробляю аудіо{dots}"
+        else:
+            text = f"{base_text}{dots}"
         try:
-            await msg.edit_text(f"{base_text}{dots}", parse_mode=parse_mode)
+            await msg.edit_text(text, parse_mode=parse_mode)
         except TelegramRetryAfter as exc:
             await asyncio.sleep(float(exc.retry_after) + 0.5)
         except TelegramBadRequest:
@@ -265,13 +279,15 @@ async def send_track_audio_to_chat(bot: Bot, chat_id: int, track: Track) -> None
             async with async_session_factory() as session:
                 await clear_telegram_file_id(session, track.id)
 
-    base_loading_text = "🎧 Завантажую MP3, зачекай кілька секунд"
+    base_loading_text = "🎧 Завантажую MP3"
     status_msg = await bot.send_message(
         chat_id=chat_id,
-        text=f"{base_loading_text}...",
+        text=f"{base_loading_text} (≈35 с)...",
     )
     await bot.send_chat_action(chat_id=chat_id, action=ChatAction.UPLOAD_VOICE)
-    anim_task = asyncio.create_task(_animate_loading_dots(status_msg, base_loading_text))
+    anim_task = asyncio.create_task(
+        _animate_loading_dots(status_msg, base_loading_text, eta_sec=35)
+    )
 
     downloaded = None
     try:
