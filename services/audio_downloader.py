@@ -299,7 +299,7 @@ def _download_sync(
                 "noplaylist": True,
                 "skip_download": True,
                 "ignoreerrors": True,
-                "extract_flat": "in_playlist" if source_name == "YouTube" else False,
+                "extract_flat": "in_playlist",
                 "socket_timeout": 10,
                 "retries": 1,
             }
@@ -339,7 +339,7 @@ def _download_sync(
             work_dir.mkdir(parents=True, exist_ok=True)
             try:
                 ydl_opts_dl = {
-                    "format": "bestaudio/best",
+                    "format": "bestaudio[ext=mp3]/bestaudio/best",
                     "outtmpl": str(work_dir / "track.%(ext)s"),
                     "quiet": True,
                     "no_warnings": True,
@@ -353,7 +353,6 @@ def _download_sync(
                         {
                             "key": "FFmpegExtractAudio",
                             "preferredcodec": "mp3",
-                            "preferredquality": "192",
                         }
                     ],
                 }
