@@ -15,6 +15,8 @@ from configs.config import TMP_AUDIO_DIR, settings
 
 logger = logging.getLogger(__name__)
 
+_YOUTUBE_BLOCKED_UNTIL: float = 0.0
+
 _UNWANTED_MODIFIERS = (
     "slowed",
     "reverb",
@@ -207,7 +209,7 @@ def _detect_leading_silence_end(mp3_path: Path) -> float | None:
         "-i",
         str(mp3_path),
         "-t",
-        "60",
+        "35",
         "-af",
         "silencedetect=noise=-38dB:d=4",
         "-f",
@@ -264,17 +266,17 @@ def _download_sync(
     expected_duration_sec: int | None,
     diag_events: list[str] | None = None,
 ) -> DownloadedAudio | None:
+    global _YOUTUBE_BLOCKED_UNTIL
     TMP_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 50.0
     clean_title = re.sub(r"\s*[\(\[].*?[\)\]]", "", title).strip() or title.split("(")[0].strip()
-    search_variants = [
-        ("YouTube", f"ytsearch5:{artist} - {title}"),
-        ("SoundCloud", f"scsearch8:{artist} - {title}"),
-    ]
-    if clean_title.lower() != title.lower():
-        search_variants.append(("SoundCloud", f"scsearch8:{artist} - {clean_title}"))
+
+    search_variants: list[tuple[str, str]] = []
+    if time.monotonic() >= _YOUTUBE_BLOCKED_UNTIL:
+        search_variants.append(("YouTube", f"ytsearch5:{artist} - {title}"))
+    search_variants.append(("SoundCloud", f"scsearch6:{artist} - {clean_title}"))
     if len(clean_title.split()) >= 2:
-        search_variants.append(("SoundCloud", f"scsearch6:{clean_title}"))
+        search_variants.append(("SoundCloud", f"scsearch5:{clean_title}"))
 
     fallback_silenced: DownloadedAudio | None = None
     fallback_silence_end: float = 0.0
@@ -299,7 +301,7 @@ def _download_sync(
                 "noplaylist": True,
                 "skip_download": True,
                 "ignoreerrors": True,
-                "extract_flat": "in_playlist",
+                "extract_flat": "in_playlist" if source_name == "YouTube" else False,
                 "socket_timeout": 10,
                 "retries": 1,
             }
@@ -427,6 +429,7 @@ def _download_sync(
                     or "403" in err_low
                 ):
                     youtube_blocked = True
+                    _YOUTUBE_BLOCKED_UNTIL = time.monotonic() + 600.0
                     break
 
     if fallback_silenced is not None:
