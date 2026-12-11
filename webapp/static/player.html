@@ -48,7 +48,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
 @keyframes bounce{to{height:12px}}
 .anim-dots{display:inline-block;width:14px;text-align:left}
 .tabs{display:flex;justify-content:space-between;border-bottom:1px solid var(--line);margin-top:4px}
-.tab-btn{padding:12px 6px 11px;font-size:13px;font-weight:700;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
+.tab-btn{padding:12px 4px 11px;font-size:12.5px;font-weight:700;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
 .tab-btn.active{color:var(--text);border-bottom-color:var(--accent)}
 .panel{position:relative;flex:1;min-height:240px;overflow-y:auto;padding:12px 0 24px;scrollbar-width:none}
 .lyric-line{padding:8px 0;font-size:19px;font-weight:700;line-height:1.4;color:rgba(246,243,251,.32);cursor:pointer;transition:color .2s}
@@ -71,6 +71,18 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
 .platform-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:18px 2px;border-bottom:1px solid var(--line);font-size:15px;font-weight:700;color:var(--text);text-decoration:none}
 .platform-row.off{color:var(--muted)}
 .platform-row small{font-size:12px;font-weight:500}
+.eq-canvas{width:100%;height:56px;display:block;border-radius:12px;background:var(--soft);margin-bottom:12px}
+.eq-presets{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:14px}
+.eq-pill{padding:6px 11px;border-radius:999px;background:var(--soft);font-size:12px;font-weight:600;color:var(--muted);transition:background .15s,color .15s}
+.eq-pill.active{background:var(--accent);color:var(--bg)}
+.eq-bands{display:flex;flex-direction:column;gap:10px;margin-bottom:14px}
+.eq-row{display:grid;grid-template-columns:72px 1fr 48px;align-items:center;gap:10px}
+.eq-lbl{font-size:12px;font-weight:700;color:var(--muted)}
+.eq-lbl small{display:block;font-size:10px;font-weight:500;opacity:.75}
+.eq-val{font-size:12px;font-weight:700;text-align:right;font-variant-numeric:tabular-nums;color:var(--text)}
+.vibe-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:12px;border-top:1px solid var(--line)}
+.vibe-title{font-size:12px;font-weight:700;color:var(--muted)}
+.vibe-btns{display:flex;gap:6px}
 @media (max-height:640px){.cover{width:88px;height:88px}.title{font-size:18px}.progress-wrap{margin-top:10px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -106,12 +118,26 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
       <button class="tab-btn" data-tab="similar" type="button">Схожі</button>
       <button class="tab-btn" data-tab="links" type="button">Платформи</button>
       <button class="tab-btn" data-tab="library" type="button">База</button>
+      <button class="tab-btn" data-tab="eq" type="button">Звук</button>
     </div>
 
     <div id="panelLyrics" class="panel"></div>
     <div id="panelSimilar" class="panel hidden"></div>
     <div id="panelLinks" class="panel hidden"></div>
     <div id="panelLibrary" class="panel hidden"></div>
+    <div id="panelEq" class="panel hidden">
+      <canvas id="eqCanvas" class="eq-canvas" width="420" height="56"></canvas>
+      <div id="eqPresets" class="eq-presets"></div>
+      <div id="eqBands" class="eq-bands"></div>
+      <div class="vibe-row">
+        <span class="vibe-title">Темп &amp; Вайб</span>
+        <div id="vibeBtns" class="vibe-btns">
+          <button class="eq-pill" data-rate="0.85" type="button">Slowed</button>
+          <button class="eq-pill active" data-rate="1" type="button">1.0x</button>
+          <button class="eq-pill" data-rate="1.15" type="button">Sped Up</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <audio id="audio" preload="metadata" playsinline></audio>
@@ -146,7 +172,205 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
       similar: document.getElementById("panelSimilar"),
       links: document.getElementById("panelLinks"),
       library: document.getElementById("panelLibrary"),
+      eq: document.getElementById("panelEq"),
     };
+
+    const EQ_BAND_META = [
+      { freq: 60, type: "lowshelf", label: "60 Гц", sub: "Саб-бас" },
+      { freq: 230, type: "peaking", label: "230 Гц", sub: "Бас" },
+      { freq: 910, type: "peaking", label: "910 Гц", sub: "Вокал" },
+      { freq: 3600, type: "peaking", label: "3.6 кГц", sub: "Деталі" },
+      { freq: 14000, type: "highshelf", label: "14 кГц", sub: "Повітря" },
+    ];
+    const EQ_PRESETS = {
+      flat: { name: "Стандарт", gains: [0, 0, 0, 0, 0] },
+      bass: { name: "Bass Boost", gains: [8, 5, 0, 1, 2] },
+      club: { name: "Клуб", gains: [7, 3, -1, 4, 6] },
+      vocal: { name: "Вокал", gains: [-2, 0, 5, 4, 1] },
+      rock: { name: "Рок", gains: [5, 2, -1, 4, 6] },
+      chill: { name: "Чіл", gains: [4, 2, -2, -2, -1] },
+    };
+
+    let eqState = { preset: "flat", gains: [0, 0, 0, 0, 0], rate: 1 };
+    try {
+      const saved = JSON.parse(localStorage.getItem("sonicgirl_eq") || "null");
+      if (saved && Array.isArray(saved.gains) && saved.gains.length === 5) {
+        eqState = { preset: saved.preset || "custom", gains: saved.gains.map(Number), rate: Number(saved.rate) || 1 };
+      }
+    } catch (_) {}
+
+    let audioCtx = null;
+    let audioSource = null;
+    let eqFilters = [];
+    let analyserNode = null;
+    let spectrumData = null;
+    let eqInitFailed = false;
+
+    function initAudioEngine() {
+      if (audioCtx || eqInitFailed) {
+        if (audioCtx && audioCtx.state === "suspended") {
+          audioCtx.resume().catch(() => {});
+        }
+        return;
+      }
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) {
+        eqInitFailed = true;
+        return;
+      }
+      try {
+        audioCtx = new Ctx();
+        audioSource = audioCtx.createMediaElementSource(audio);
+        eqFilters = EQ_BAND_META.map((meta, idx) => {
+          const f = audioCtx.createBiquadFilter();
+          f.type = meta.type;
+          f.frequency.value = meta.freq;
+          if (meta.type === "peaking") f.Q.value = 1.0;
+          f.gain.value = eqState.gains[idx] || 0;
+          return f;
+        });
+        const comp = audioCtx.createDynamicsCompressor();
+        comp.threshold.value = -6;
+        comp.ratio.value = 4;
+        analyserNode = audioCtx.createAnalyser();
+        analyserNode.fftSize = 64;
+        spectrumData = new Uint8Array(analyserNode.frequencyBinCount);
+
+        let prev = audioSource;
+        for (const f of eqFilters) {
+          prev.connect(f);
+          prev = f;
+        }
+        prev.connect(comp);
+        comp.connect(analyserNode);
+        analyserNode.connect(audioCtx.destination);
+
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume().catch(() => {});
+        }
+      } catch (_) {
+        eqInitFailed = true;
+      }
+    }
+
+    function saveEqState() {
+      try {
+        localStorage.setItem("sonicgirl_eq", JSON.stringify(eqState));
+      } catch (_) {}
+    }
+
+    function applyPlaybackRate(rate) {
+      eqState.rate = rate;
+      audio.playbackRate = rate;
+      const preserve = Math.abs(rate - 1) < 0.01;
+      if ("preservesPitch" in audio) audio.preservesPitch = preserve;
+      if ("webkitPreservesPitch" in audio) audio.webkitPreservesPitch = preserve;
+      document.querySelectorAll("#vibeBtns .eq-pill").forEach((b) => {
+        b.classList.toggle("active", Math.abs(parseFloat(b.dataset.rate) - rate) < 0.01);
+      });
+      saveEqState();
+    }
+
+    function paintEqSlider(slider, val) {
+      const pct = ((val + 12) / 24) * 100;
+      slider.style.setProperty("--p", `${pct}%`);
+    }
+
+    function syncEqUI() {
+      document.querySelectorAll("#eqPresets .eq-pill").forEach((b) => {
+        b.classList.toggle("active", b.dataset.preset === eqState.preset);
+      });
+      document.querySelectorAll("#eqBands .eq-row").forEach((row, idx) => {
+        const g = eqState.gains[idx] || 0;
+        const inp = row.querySelector("input");
+        const valEl = row.querySelector(".eq-val");
+        if (inp) {
+          inp.value = g;
+          paintEqSlider(inp, g);
+        }
+        if (valEl) valEl.textContent = `${g > 0 ? "+" : ""}${g} дБ`;
+        if (eqFilters[idx] && audioCtx) {
+          eqFilters[idx].gain.setTargetAtTime(g, audioCtx.currentTime, 0.02);
+        }
+      });
+    }
+
+    function buildEqPanel() {
+      const preBox = document.getElementById("eqPresets");
+      preBox.innerHTML = Object.entries(EQ_PRESETS)
+        .map(([k, p]) => `<button class="eq-pill ${eqState.preset === k ? "active" : ""}" data-preset="${k}" type="button">${p.name}</button>`)
+        .join("");
+      preBox.querySelectorAll(".eq-pill").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          initAudioEngine();
+          const key = btn.dataset.preset;
+          eqState.preset = key;
+          eqState.gains = [...EQ_PRESETS[key].gains];
+          syncEqUI();
+          saveEqState();
+        });
+      });
+
+      const bandsBox = document.getElementById("eqBands");
+      bandsBox.innerHTML = EQ_BAND_META.map(
+        (m, i) => `
+        <div class="eq-row">
+          <div class="eq-lbl">${m.label}<small>${m.sub}</small></div>
+          <input type="range" min="-12" max="12" step="1" value="${eqState.gains[i] || 0}" data-band="${i}" aria-label="${m.sub}" />
+          <span class="eq-val">${(eqState.gains[i] || 0) > 0 ? "+" : ""}${eqState.gains[i] || 0} дБ</span>
+        </div>`
+      ).join("");
+      bandsBox.querySelectorAll("input").forEach((inp) => {
+        paintEqSlider(inp, parseInt(inp.value, 10));
+        inp.addEventListener("input", () => {
+          initAudioEngine();
+          const idx = parseInt(inp.dataset.band, 10);
+          const v = parseInt(inp.value, 10);
+          eqState.preset = "custom";
+          eqState.gains[idx] = v;
+          syncEqUI();
+          saveEqState();
+        });
+      });
+
+      document.querySelectorAll("#vibeBtns .eq-pill").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          initAudioEngine();
+          applyPlaybackRate(parseFloat(btn.dataset.rate));
+        });
+      });
+      applyPlaybackRate(eqState.rate);
+    }
+
+    function drawSpectrum() {
+      const canvas = document.getElementById("eqCanvas");
+      if (!canvas || panels.eq.classList.contains("hidden")) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      const bars = 24;
+      const gap = 4;
+      const bw = (w - gap * (bars + 1)) / bars;
+      if (analyserNode && spectrumData && !audio.paused) {
+        analyserNode.getByteFrequencyData(spectrumData);
+      }
+      for (let i = 0; i < bars; i++) {
+        const raw = analyserNode && spectrumData && !audio.paused ? spectrumData[i] / 255 : 0.08 + 0.04 * Math.sin(i * 0.6);
+        const bh = Math.max(4, raw * (h - 12));
+        const x = gap + i * (bw + gap);
+        const y = h - bh - 5;
+        ctx.fillStyle = i < 7 ? "#ff7ac8" : "rgba(246,243,251,0.72)";
+        ctx.beginPath();
+        if (ctx.roundRect) {
+          ctx.roundRect(x, y, bw, bh, 3);
+        } else {
+          ctx.rect(x, y, bw, bh);
+        }
+        ctx.fill();
+      }
+    }
 
     let syncedLines = [];
     let activeLineIdx = -1;
@@ -207,6 +431,9 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
         Object.entries(panels).forEach(([k, el]) => {
           el.classList.toggle("hidden", k !== target);
         });
+        if (target === "eq") {
+          drawSpectrum();
+        }
       });
     });
 
@@ -399,11 +626,13 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
       }
 
       if (!audio.paused) {
+        drawSpectrum();
         rafId = requestAnimationFrame(syncLyricsFrame);
       }
     }
 
     audio.addEventListener("play", () => {
+      initAudioEngine();
       heroCard.classList.add("playing");
       setStatus("");
       cancelAnimationFrame(rafId);
@@ -447,6 +676,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
 
     playBtn.addEventListener("click", () => {
       if (!audio.src) return;
+      initAudioEngine();
       if (audio.paused) {
         audio.play().catch(() => {
           setStatus("Натисни кнопку відтворення ще раз.");
@@ -506,6 +736,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
 
         audio.src = data.audio_url;
         audio.load();
+        applyPlaybackRate(eqState.rate);
         if (autoplay) {
           audio.play().catch(() => {});
         }
@@ -521,6 +752,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     }
 
     (async () => {
+      buildEqPanel();
       setStatus("Завантажую трек і синхронний текст", true);
       const params = new URLSearchParams(window.location.search);
       const paramId = parseInt(params.get("track_id") || "", 10);
