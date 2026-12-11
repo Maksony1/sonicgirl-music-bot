@@ -176,7 +176,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     };
 
     const EQ_BAND_META = [
-      { freq: 60, type: "lowshelf", label: "60 Гц", sub: "Саб-бас" },
+      { freq: 110, type: "lowshelf", label: "110 Гц", sub: "Саб-бас" },
       { freq: 230, type: "peaking", label: "230 Гц", sub: "Бас" },
       { freq: 910, type: "peaking", label: "910 Гц", sub: "Вокал" },
       { freq: 3600, type: "peaking", label: "3.6 кГц", sub: "Деталі" },
@@ -184,7 +184,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     ];
     const EQ_PRESETS = {
       flat: { name: "Стандарт", gains: [0, 0, 0, 0, 0] },
-      bass: { name: "Bass Boost", gains: [8, 5, 0, 1, 2] },
+      bass: { name: "Bass Boost", gains: [11, 5, -2, 0, 0] },
       club: { name: "Клуб", gains: [7, 3, -1, 4, 6] },
       vocal: { name: "Вокал", gains: [-2, 0, 5, 4, 1] },
       rock: { name: "Рок", gains: [5, 2, -1, 4, 6] },
@@ -198,13 +198,20 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
         eqState = { preset: saved.preset || "custom", gains: saved.gains.map(Number), rate: Number(saved.rate) || 1 };
       }
     } catch (_) {}
+    if (EQ_PRESETS[eqState.preset]) eqState.gains = [...EQ_PRESETS[eqState.preset].gains];
 
     let audioCtx = null;
+    let preampNode = null;
     let audioSource = null;
     let eqFilters = [];
     let analyserNode = null;
     let spectrumData = null;
     let eqInitFailed = false;
+
+    // Запас гучності під підсилення, щоб лімітер не з'їдав бас
+    function preampValue() {
+      return Math.pow(10, (-0.5 * Math.max(0, ...eqState.gains)) / 20);
+    }
 
     function initAudioEngine() {
       if (audioCtx || eqInitFailed) {
@@ -230,13 +237,19 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
           return f;
         });
         const comp = audioCtx.createDynamicsCompressor();
-        comp.threshold.value = -6;
-        comp.ratio.value = 4;
+        comp.threshold.value = -1.5;
+        comp.knee.value = 0;
+        comp.ratio.value = 20;
+        comp.attack.value = 0.003;
+        comp.release.value = 0.25;
+        preampNode = audioCtx.createGain();
+        preampNode.gain.value = preampValue();
         analyserNode = audioCtx.createAnalyser();
         analyserNode.fftSize = 64;
         spectrumData = new Uint8Array(analyserNode.frequencyBinCount);
 
-        let prev = audioSource;
+        audioSource.connect(preampNode);
+        let prev = preampNode;
         for (const f of eqFilters) {
           prev.connect(f);
           prev = f;
@@ -277,6 +290,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     }
 
     function syncEqUI() {
+      if (preampNode && audioCtx) preampNode.gain.setTargetAtTime(preampValue(), audioCtx.currentTime, 0.02);
       document.querySelectorAll("#eqPresets .eq-pill").forEach((b) => {
         b.classList.toggle("active", b.dataset.preset === eqState.preset);
       });
