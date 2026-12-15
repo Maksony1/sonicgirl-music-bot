@@ -11,7 +11,7 @@ from bot.handlers.common import (
     restore_main_menu,
     safe_delete_message,
 )
-from bot.keyboards.reply import BTN_CANCEL, BTN_READY, main_menu_kb
+from bot.keyboards.reply import BTN_CANCEL, main_menu_kb
 from configs.config import IMG_DIR
 
 logger = logging.getLogger(__name__)
@@ -74,13 +74,6 @@ async def cmd_help(message: Message) -> None:
         "4️⃣ <b>Команди:</b> /start — головне меню, /cancel — скасувати крок, /help — довідка."
     )
     await message.answer(help_text, parse_mode="HTML", reply_markup=main_menu_kb())
-
-
-@router.message(F.text == BTN_READY)
-async def handle_ready_btn(message: Message, state: FSMContext) -> None:
-    """Reply 'Готово' when the menu button is pressed."""
-    await state.set_state(None)
-    await message.answer("Готово", reply_markup=main_menu_kb())
 
 
 @router.message(Command("cancel"))

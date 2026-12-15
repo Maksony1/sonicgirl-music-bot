@@ -6,7 +6,6 @@ BTN_CHARTS = "🏆 Хіт-парад"
 BTN_PLAYLISTS = "🎵 Мої плейлисти"
 BTN_HISTORY = "🕒 Історія пошуку"
 BTN_STATS = "📈 Моя статистика"
-BTN_READY = "✅ Готово"
 BTN_CANCEL = "❌ Скасувати"
 
 MENU_BUTTONS = {
@@ -16,7 +15,6 @@ MENU_BUTTONS = {
     BTN_PLAYLISTS,
     BTN_HISTORY,
     BTN_STATS,
-    BTN_READY,
     BTN_CANCEL,
 }
 
@@ -31,7 +29,6 @@ def main_menu_kb() -> ReplyKeyboardMarkup:
             [KeyboardButton(text=BTN_SEARCH), KeyboardButton(text=BTN_SHAZAM)],
             [KeyboardButton(text=BTN_CHARTS), KeyboardButton(text=BTN_PLAYLISTS)],
             [KeyboardButton(text=BTN_HISTORY), KeyboardButton(text=BTN_STATS)],
-            [KeyboardButton(text=BTN_READY)],
         ],
     )
 
