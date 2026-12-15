@@ -1,7 +1,9 @@
 import asyncio
+import contextlib
 import logging
 from logging.handlers import RotatingFileHandler
 
+import aiohttp
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -80,6 +82,22 @@ async def configure_bot_profile(bot: Bot) -> None:
     await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 
 
+async def _keep_alive_loop(health_url: str, interval_sec: float = 600.0) -> None:
+    """Periodically ping the public /health URL to prevent idle spin-down."""
+    log = logging.getLogger("keep_alive")
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        while True:
+            await asyncio.sleep(interval_sec)
+            try:
+                async with session.get(health_url) as resp:
+                    log.debug("Keep-alive ping %s -> %s", health_url, resp.status)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("Keep-alive ping failed: %s", exc)
+
+
 async def main() -> None:
     """Initialize PostgreSQL, Mini App web server, routers, and Telegram polling."""
     setup_logging()
@@ -110,6 +128,12 @@ async def main() -> None:
     await site.start()
     logger.info("Mini App server listening on http://0.0.0.0:%s/player", settings.webapp_port)
 
+    keep_alive_task: asyncio.Task | None = None
+    if settings.webapp_url.startswith(("https://", "http://")):
+        health_url = f"{settings.webapp_url}/health"
+        keep_alive_task = asyncio.create_task(_keep_alive_loop(health_url))
+        logger.info("Keep-alive self-ping active: %s (every 10m)", health_url)
+
     await configure_bot_profile(bot)
     me = await bot.get_me()
     logger.info("Starting polling for @%s (id=%s)...", me.username, me.id)
@@ -119,6 +143,10 @@ async def main() -> None:
         await dp.start_polling(bot)
     finally:
         logger.info("Shutting down web server, bot, and DB pool...")
+        if keep_alive_task is not None:
+            keep_alive_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await keep_alive_task
         await runner.cleanup()
         await bot.session.close()
         await close_db()
