@@ -73,11 +73,14 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
 .platform-row.off{color:var(--muted)}
 .platform-row small{font-size:12px;font-weight:500}
 .eq-canvas{width:100%;height:56px;display:block;border-radius:12px;background:var(--soft);margin-bottom:12px}
-.eq-presets{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:14px}
+.eq-presets{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:10px}
+.eq-tip{margin-bottom:12px;padding:10px 12px;border-radius:12px;background:var(--soft);font-size:12px;line-height:1.45;color:var(--muted)}
+.eq-tip.err{color:#ff94b8;background:rgba(255,122,200,.12)}
 .eq-pill{padding:6px 11px;border-radius:999px;background:var(--soft);font-size:12px;font-weight:600;color:var(--muted);transition:background .15s,color .15s}
 .eq-pill.active{background:var(--accent);color:var(--bg)}
-.eq-bands{display:flex;flex-direction:column;gap:10px;margin-bottom:14px}
-.eq-row{display:grid;grid-template-columns:72px 1fr 48px;align-items:center;gap:10px}
+.eq-bands{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
+.eq-row{display:grid;grid-template-columns:76px 1fr 48px;align-items:center;gap:10px}
+.eq-enh-row{padding-top:10px;margin-bottom:12px;border-top:1px solid var(--line)}
 .eq-lbl{font-size:12px;font-weight:700;color:var(--muted)}
 .eq-lbl small{display:block;font-size:10px;font-weight:500;opacity:.75}
 .eq-val{font-size:12px;font-weight:700;text-align:right;font-variant-numeric:tabular-nums;color:var(--text)}
@@ -129,7 +132,13 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
     <div id="panelEq" class="panel hidden">
       <canvas id="eqCanvas" class="eq-canvas" width="420" height="56"></canvas>
       <div id="eqPresets" class="eq-presets"></div>
+      <div id="eqTip" class="eq-tip">🎧 Щоб краще відчути бас, підключи навушники — динаміки телефону майже не відтворюють низькі частоти.</div>
       <div id="eqBands" class="eq-bands"></div>
+      <div class="eq-row eq-enh-row">
+        <div class="eq-lbl">Об'ємний бас<small>Гармоніки</small></div>
+        <input id="enhSlider" type="range" min="0" max="80" step="5" value="0" aria-label="Об'ємний бас" />
+        <span id="enhVal" class="eq-val">0%</span>
+      </div>
       <div class="vibe-row">
         <span class="vibe-title">Темп &amp; Вайб</span>
         <div id="vibeBtns" class="vibe-btns">
@@ -178,35 +187,45 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
     };
 
     const EQ_BAND_META = [
-      { freq: 110, type: "lowshelf", label: "110 Гц", sub: "Саб-бас" },
-      { freq: 230, type: "peaking", label: "230 Гц", sub: "Бас" },
+      { freq: 55, type: "lowshelf", label: "55 Гц", sub: "Саб-бас" },
+      { freq: 110, type: "peaking", label: "110 Гц", sub: "Удар басу" },
+      { freq: 250, type: "peaking", label: "250 Гц", sub: "Нижня сер." },
       { freq: 910, type: "peaking", label: "910 Гц", sub: "Вокал" },
       { freq: 3600, type: "peaking", label: "3.6 кГц", sub: "Деталі" },
       { freq: 14000, type: "highshelf", label: "14 кГц", sub: "Повітря" },
     ];
     const EQ_PRESETS = {
-      flat: { name: "Стандарт", gains: [0, 0, 0, 0, 0] },
-      bass: { name: "Bass Boost", gains: [11, 5, -2, 0, 0] },
-      club: { name: "Клуб", gains: [7, 3, -1, 4, 6] },
-      vocal: { name: "Вокал", gains: [-2, 0, 5, 4, 1] },
-      rock: { name: "Рок", gains: [5, 2, -1, 4, 6] },
-      chill: { name: "Чіл", gains: [4, 2, -2, -2, -1] },
+      flat: { name: "Стандарт", gains: [0, 0, 0, 0, 0, 0], enhancer: 0 },
+      bass: { name: "Bass Boost", gains: [12, 8, -2, -1, 0, 1], enhancer: 0.45 },
+      club: { name: "Клуб", gains: [8, 5, -2, -1, 4, 6], enhancer: 0.30 },
+      vocal: { name: "Вокал", gains: [-2, -1, 0, 5, 4, 1], enhancer: 0 },
+      rock: { name: "Рок", gains: [6, 3, -1, -1, 4, 6], enhancer: 0.15 },
+      chill: { name: "Чіл", gains: [5, 3, -1, -2, -2, -1], enhancer: 0.15 },
     };
 
-    let eqState = { preset: "flat", gains: [0, 0, 0, 0, 0], rate: 1 };
+    let eqState = { preset: "flat", gains: [0, 0, 0, 0, 0, 0], enhancer: 0, rate: 1 };
     try {
       const saved = JSON.parse(localStorage.getItem("sonicgirl_eq") || "null");
-      if (saved && Array.isArray(saved.gains) && saved.gains.length === 5) {
-        eqState = { preset: saved.preset || "custom", gains: saved.gains.map(Number), rate: Number(saved.rate) || 1 };
+      if (saved && Array.isArray(saved.gains) && saved.gains.length === EQ_BAND_META.length) {
+        eqState = {
+          preset: saved.preset || "custom",
+          gains: saved.gains.map(Number),
+          enhancer: Math.max(0, Math.min(0.8, Number(saved.enhancer) || 0)),
+          rate: Number(saved.rate) || 1,
+        };
       }
     } catch (_) {}
-    if (EQ_PRESETS[eqState.preset]) eqState.gains = [...EQ_PRESETS[eqState.preset].gains];
+    if (EQ_PRESETS[eqState.preset]) {
+      eqState.gains = [...EQ_PRESETS[eqState.preset].gains];
+      eqState.enhancer = EQ_PRESETS[eqState.preset].enhancer;
+    }
 
     const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
       || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
     let audioCtx = null;
     let preampNode = null;
+    let enhGainNode = null;
     let audioSource = null;
     let eqFilters = [];
     let analyserNode = null;
@@ -225,7 +244,26 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
     let bufLoading = false;
 
     function hasActiveEq() {
-      return eqState.gains.some((g) => Math.abs(Number(g) || 0) > 0.01);
+      return eqState.gains.some((g) => Math.abs(Number(g) || 0) > 0.01) || (Number(eqState.enhancer) || 0) > 0.01;
+    }
+
+    function makeTanhCurve(drive = 3) {
+      const n = 2048;
+      const curve = new Float32Array(n);
+      const norm = Math.tanh(drive) || 1;
+      for (let i = 0; i < n; i++) {
+        const x = (i * 2) / (n - 1) - 1;
+        curve[i] = Math.tanh(drive * x) / norm;
+      }
+      return curve;
+    }
+
+    function showEqErrorTip() {
+      const tip = document.getElementById("eqTip");
+      if (tip) {
+        tip.textContent = "⚠️ Еквалайзер не підтримується цим браузером або заблокований системою.";
+        tip.classList.add("err");
+      }
     }
 
     function getCurrentTime() {
@@ -270,13 +308,16 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
       bufLoading = false;
     }
 
-    // Запас гучності під підсилення, щоб лімітер не з'їдав бас
+    // М'який запас гучності (-0.3 * max), щоб зберігати удар басу
     function preampValue() {
-      return Math.pow(10, (-0.5 * Math.max(0, ...eqState.gains)) / 20);
+      return Math.pow(10, (-0.3 * Math.max(0, ...eqState.gains)) / 20);
     }
 
     function ensureAudioGraph(attachMediaElement) {
-      if (eqInitFailed) return false;
+      if (eqInitFailed) {
+        showEqErrorTip();
+        return false;
+      }
       if (navigator.audioSession) {
         try { navigator.audioSession.type = "playback"; } catch (_) {}
       }
@@ -284,6 +325,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
         const Ctx = window.AudioContext || window.webkitAudioContext;
         if (!Ctx) {
           eqInitFailed = true;
+          showEqErrorTip();
           return false;
         }
         try {
@@ -296,16 +338,38 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
             f.gain.value = eqState.gains[idx] || 0;
             return f;
           });
+          // М'який компресор: attack 20 мс пропускає удар басу, ratio 8 ловить піки
           const comp = audioCtx.createDynamicsCompressor();
-          comp.threshold.value = -1.5;
-          comp.knee.value = 0;
-          comp.ratio.value = 20;
-          comp.attack.value = 0.003;
-          comp.release.value = 0.25;
+          comp.threshold.value = -3.5;
+          comp.knee.value = 6;
+          comp.ratio.value = 8;
+          comp.attack.value = 0.02;
+          comp.release.value = 0.2;
+
+          // М'який кліпер (tanh) замість жорсткого лімітера
+          const softClipper = audioCtx.createWaveShaper();
+          softClipper.curve = makeTanhCurve(1.4);
+          softClipper.oversample = "2x";
+
           preampNode = audioCtx.createGain();
           preampNode.gain.value = preampValue();
+
+          // Паралельний Bass Enhancer (2-га та 3-тя гармоніки для динаміків телефону)
+          const bassLP = audioCtx.createBiquadFilter();
+          bassLP.type = "lowpass";
+          bassLP.frequency.value = 120;
+          const bassShaper = audioCtx.createWaveShaper();
+          bassShaper.curve = makeTanhCurve(3);
+          bassShaper.oversample = "2x";
+          const harmHP = audioCtx.createBiquadFilter();
+          harmHP.type = "highpass";
+          harmHP.frequency.value = 110;
+          enhGainNode = audioCtx.createGain();
+          enhGainNode.gain.value = eqState.enhancer || 0;
+
           analyserNode = audioCtx.createAnalyser();
-          analyserNode.fftSize = 64;
+          analyserNode.fftSize = 2048;
+          analyserNode.smoothingTimeConstant = 0.78;
           spectrumData = new Uint8Array(analyserNode.frequencyBinCount);
 
           let prev = preampNode;
@@ -314,10 +378,19 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
             prev = f;
           }
           prev.connect(comp);
-          comp.connect(analyserNode);
+
+          preampNode.connect(bassLP);
+          bassLP.connect(bassShaper);
+          bassShaper.connect(harmHP);
+          harmHP.connect(enhGainNode);
+          enhGainNode.connect(comp);
+
+          comp.connect(softClipper);
+          softClipper.connect(analyserNode);
           analyserNode.connect(audioCtx.destination);
         } catch (_) {
           eqInitFailed = true;
+          showEqErrorTip();
           return false;
         }
       }
@@ -327,6 +400,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
           audioSource.connect(preampNode);
         } catch (_) {
           eqInitFailed = true;
+          showEqErrorTip();
           return false;
         }
       }
@@ -473,12 +547,15 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
     }
 
     function paintEqSlider(slider, val) {
-      const pct = ((val + 12) / 24) * 100;
+      const min = parseFloat(slider.min);
+      const max = parseFloat(slider.max);
+      const pct = ((val - min) / (max - min || 1)) * 100;
       slider.style.setProperty("--p", `${pct}%`);
     }
 
     function syncEqUI() {
       if (preampNode && audioCtx) preampNode.gain.setTargetAtTime(preampValue(), audioCtx.currentTime, 0.02);
+      if (enhGainNode && audioCtx) enhGainNode.gain.setTargetAtTime(eqState.enhancer || 0, audioCtx.currentTime, 0.02);
       document.querySelectorAll("#eqPresets .eq-pill").forEach((b) => {
         b.classList.toggle("active", b.dataset.preset === eqState.preset);
       });
@@ -495,6 +572,14 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
           eqFilters[idx].gain.setTargetAtTime(g, audioCtx.currentTime, 0.02);
         }
       });
+      const enhSlider = document.getElementById("enhSlider");
+      const enhVal = document.getElementById("enhVal");
+      const enhPct = Math.round((eqState.enhancer || 0) * 100);
+      if (enhSlider) {
+        enhSlider.value = enhPct;
+        paintEqSlider(enhSlider, enhPct);
+      }
+      if (enhVal) enhVal.textContent = `${enhPct}%`;
     }
 
     function buildEqPanel() {
@@ -508,6 +593,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
           const key = btn.dataset.preset;
           eqState.preset = key;
           eqState.gains = [...EQ_PRESETS[key].gains];
+          eqState.enhancer = EQ_PRESETS[key].enhancer;
           syncEqUI();
           saveEqState();
         });
@@ -518,7 +604,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
         (m, i) => `
         <div class="eq-row">
           <div class="eq-lbl">${m.label}<small>${m.sub}</small></div>
-          <input type="range" min="-12" max="12" step="1" value="${eqState.gains[i] || 0}" data-band="${i}" aria-label="${m.sub}" />
+          <input type="range" min="-15" max="15" step="1" value="${eqState.gains[i] || 0}" data-band="${i}" aria-label="${m.sub}" />
           <span class="eq-val">${(eqState.gains[i] || 0) > 0 ? "+" : ""}${eqState.gains[i] || 0} дБ</span>
         </div>`
       ).join("");
@@ -535,11 +621,23 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
         });
       });
 
+      const enhSlider = document.getElementById("enhSlider");
+      if (enhSlider) {
+        enhSlider.addEventListener("input", () => {
+          initAudioEngine();
+          eqState.preset = "custom";
+          eqState.enhancer = parseInt(enhSlider.value, 10) / 100;
+          syncEqUI();
+          saveEqState();
+        });
+      }
+
       document.querySelectorAll("#vibeBtns .eq-pill").forEach((btn) => {
         btn.addEventListener("click", () => {
           applyPlaybackRate(parseFloat(btn.dataset.rate));
         });
       });
+      syncEqUI();
       applyPlaybackRate(eqState.rate);
     }
 
@@ -558,8 +656,25 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
       if (analyserNode && spectrumData && playingNow) {
         analyserNode.getByteFrequencyData(spectrumData);
       }
+      // Логарифмічна шкала частот 35 Гц .. 16 кГц (перші 7 стовпчиків = бас/саб-бас)
+      const sr = (audioCtx && audioCtx.sampleRate) || 48000;
+      const binHz = sr / ((analyserNode && analyserNode.fftSize) || 2048);
+      const fMin = 35;
+      const fMax = 16000;
+      const logRatio = Math.log(fMax / fMin);
       for (let i = 0; i < bars; i++) {
-        const raw = analyserNode && spectrumData && playingNow ? spectrumData[i] / 255 : 0.08 + 0.04 * Math.sin(i * 0.6);
+        let raw = 0.08 + 0.04 * Math.sin(i * 0.6);
+        if (analyserNode && spectrumData && playingNow) {
+          const fLo = fMin * Math.exp((i / bars) * logRatio);
+          const fHi = fMin * Math.exp(((i + 1) / bars) * logRatio);
+          const bLo = Math.max(0, Math.floor(fLo / binHz));
+          const bHi = Math.min(spectrumData.length - 1, Math.max(bLo, Math.ceil(fHi / binHz)));
+          let peak = 0;
+          for (let b = bLo; b <= bHi; b++) {
+            if (spectrumData[b] > peak) peak = spectrumData[b];
+          }
+          raw = peak / 255;
+        }
         const bh = Math.max(4, raw * (h - 12));
         const x = gap + i * (bw + gap);
         const y = h - bh - 5;
