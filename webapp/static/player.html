@@ -951,13 +951,32 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
       seekTo(parseFloat(seekBar.value), false);
     });
 
+    function highlightCurrentInLibrary() {
+      panels.library.querySelectorAll(".track-item").forEach((el) => {
+        el.classList.toggle("current", parseInt(el.dataset.tid, 10) === currentTrackId);
+      });
+    }
+
     async function loadTrack(trackId, autoplay = false) {
       resetBufferEngine();
       audio.pause();
       heroCard.classList.remove("playing");
       currentTrackId = trackId;
       lyricsViewMode = "synced";
+      highlightCurrentInLibrary();
       setStatus("Завантажую трек і синхронний текст", true);
+
+      // Start buffering audio immediately in parallel with metadata/lyrics fetch
+      currentAudioUrl = `/api/audio/${trackId}`;
+      audio.src = currentAudioUrl;
+      audio.load();
+      if (Math.abs(eqState.rate - 1) > 0.01) {
+        applyPlaybackRate(eqState.rate);
+      }
+      if (autoplay) {
+        audio.play().catch(() => {});
+      }
+
       try {
         const resp = await fetch(`/api/track/${trackId}`);
         const data = await resp.json();
@@ -965,6 +984,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
           setStatus("Трек не знайдено.");
           return;
         }
+        if (currentTrackId !== trackId) return;
 
         trackTitle.textContent = data.title;
         trackArtist.textContent = data.artist;
@@ -977,22 +997,18 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
         seekBar.value = 0;
         paintSeek();
         curTime.textContent = "0:00";
-        durTime.textContent = fmtTime(data.duration_sec || 0);
-
-        currentAudioUrl = data.audio_url;
-        audio.src = currentAudioUrl;
-        audio.load();
-        if (Math.abs(eqState.rate - 1) > 0.01) {
-          applyPlaybackRate(eqState.rate);
-        }
-        if (autoplay) {
-          audio.play().catch(() => {});
+        if (!isFinite(audio.duration) || audio.duration <= 0) {
+          durTime.textContent = fmtTime(data.duration_sec || 0);
         }
 
         renderLyricsPanel(data);
         renderSimilarPanel(data.similar);
         renderLinksPanel(data);
-        loadLibrary();
+        if (!panels.library.children.length) {
+          loadLibrary();
+        } else {
+          highlightCurrentInLibrary();
+        }
         setStatus("");
       } catch (err) {
         setStatus("Помилка завантаження треку.");
@@ -1004,14 +1020,18 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
       setStatus("Завантажую трек і синхронний текст", true);
       const params = new URLSearchParams(window.location.search);
       const paramId = parseInt(params.get("track_id") || "", 10);
-      const firstLibId = await loadLibrary();
-      const startId = isFinite(paramId) && paramId > 0 ? paramId : firstLibId;
-      if (startId) {
-        await loadTrack(startId, false);
+      if (isFinite(paramId) && paramId > 0) {
+        loadLibrary();
+        await loadTrack(paramId, false);
       } else {
-        setStatus("");
-        trackTitle.textContent = "Немає треків";
-        trackArtist.textContent = "Знайди пісню в боті!";
+        const firstLibId = await loadLibrary();
+        if (firstLibId) {
+          await loadTrack(firstLibId, false);
+        } else {
+          setStatus("");
+          trackTitle.textContent = "Немає треків";
+          trackArtist.textContent = "Знайди пісню в боті!";
+        }
       }
     })();
   </script>

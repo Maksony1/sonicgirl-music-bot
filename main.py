@@ -19,6 +19,7 @@ from aiohttp import web
 from bot.handlers import charts, lyrics, playlists, search, shazam, start
 from configs.config import LOGS_DIR, TMP_AUDIO_DIR, settings
 from database.engine import close_db, init_db
+from services.http_client import close_http_session
 from webapp.server import create_webapp
 
 
@@ -149,6 +150,7 @@ async def main() -> None:
                 await keep_alive_task
         await runner.cleanup()
         await bot.session.close()
+        await close_http_session()
         await close_db()
 
 

@@ -178,33 +178,35 @@ async def fetch_lrclib_lyrics(
 ) -> tuple[str | None, str | None]:
     """Fetch (plain_lyrics, synced_lrc) from LRCLIB, preferring closest duration match."""
     import aiohttp
+    from services.http_client import get_http_session
 
     clean_title = title.split("(")[0].strip()
     timeout = aiohttp.ClientTimeout(total=8)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as http:
-            async with http.get(
-                "https://lrclib.net/api/search",
-                params={"artist_name": artist.strip(), "track_name": clean_title},
-            ) as resp:
-                if resp.status != 200:
-                    return None, None
-                items = await resp.json()
-                if not isinstance(items, list) or not items:
-                    return None, None
+        http = get_http_session()
+        async with http.get(
+            "https://lrclib.net/api/search",
+            params={"artist_name": artist.strip(), "track_name": clean_title},
+            timeout=timeout,
+        ) as resp:
+            if resp.status != 200:
+                return None, None
+            items = await resp.json()
+            if not isinstance(items, list) or not items:
+                return None, None
 
-                synced_items = [x for x in items if x.get("syncedLyrics")]
-                if synced_items:
-                    if duration_sec and duration_sec > 0:
-                        synced_items.sort(
-                            key=lambda x: abs((x.get("duration") or duration_sec) - duration_sec)
-                        )
-                    best = synced_items[0]
-                    return best.get("plainLyrics") or None, best.get("syncedLyrics")
+            synced_items = [x for x in items if x.get("syncedLyrics")]
+            if synced_items:
+                if duration_sec and duration_sec > 0:
+                    synced_items.sort(
+                        key=lambda x: abs((x.get("duration") or duration_sec) - duration_sec)
+                    )
+                best = synced_items[0]
+                return best.get("plainLyrics") or None, best.get("syncedLyrics")
 
-                for item in items:
-                    if item.get("plainLyrics"):
-                        return item.get("plainLyrics"), None
+            for item in items:
+                if item.get("plainLyrics"):
+                    return item.get("plainLyrics"), None
     except Exception as exc:
         logger.warning("LRCLIB lookup failed for '%s - %s': %s", artist, title, exc)
     return None, None
@@ -302,12 +304,14 @@ async def fetch_lyrics_fallback(artist: str, title: str) -> str | None:
     url = f"https://api.lyrics.ovh/v1/{quote(artist.strip())}/{quote(clean_title)}"
     timeout = aiohttp.ClientTimeout(total=8)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as http:
-            async with http.get(url) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    lyrics = (data.get("lyrics") or "").strip()
-                    return lyrics or None
+        from services.http_client import get_http_session
+
+        http = get_http_session()
+        async with http.get(url, timeout=timeout) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                lyrics = (data.get("lyrics") or "").strip()
+                return lyrics or None
     except Exception as exc:
         logger.warning("Lyrics fallback failed for '%s - %s': %s", artist, title, exc)
     return None

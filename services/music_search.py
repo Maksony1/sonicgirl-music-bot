@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import aiohttp
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services.http_client import get_http_session
+
 from database.repository import build_canonical_key, search_cached_tracks
 
 logger = logging.getLogger(__name__)
@@ -55,41 +57,41 @@ async def enrich_track_meta(
     release_year: str | None = None
     timeout = aiohttp.ClientTimeout(total=8)
 
-    async with aiohttp.ClientSession(timeout=timeout) as http:
-        if album_id:
-            try:
-                async with http.get(f"https://api.deezer.com/album/{album_id}") as resp:
-                    if resp.status == 200:
-                        alb = await resp.json()
-                        genres_list = (alb.get("genres") or {}).get("data") or []
-                        if genres_list and isinstance(genres_list[0], dict):
-                            genre = genres_list[0].get("name")
-                        release_date = (alb.get("release_date") or "").strip()
-                        if len(release_date) >= 4:
-                            release_year = release_date[:4]
-            except Exception as exc:
-                logger.warning("Deezer album lookup failed for %s: %s", album_id, exc)
+    http = get_http_session()
+    if album_id:
+        try:
+            async with http.get(f"https://api.deezer.com/album/{album_id}", timeout=timeout) as resp:
+                if resp.status == 200:
+                    alb = await resp.json()
+                    genres_list = (alb.get("genres") or {}).get("data") or []
+                    if genres_list and isinstance(genres_list[0], dict):
+                        genre = genres_list[0].get("name")
+                    release_date = (alb.get("release_date") or "").strip()
+                    if len(release_date) >= 4:
+                        release_year = release_date[:4]
+        except Exception as exc:
+            logger.warning("Deezer album lookup failed for %s: %s", album_id, exc)
 
-        if not genre or not release_year:
-            try:
-                params = {
-                    "term": f"{artist} {title}",
-                    "media": "music",
-                    "entity": "song",
-                    "limit": "1",
-                }
-                async with http.get("https://itunes.apple.com/search", params=params) as resp:
-                    if resp.status == 200:
-                        payload = await resp.json(content_type=None)
-                        items = payload.get("results") or []
-                        if items:
-                            first = items[0]
-                            genre = genre or first.get("primaryGenreName")
-                            rdate = (first.get("releaseDate") or "").strip()
-                            if not release_year and len(rdate) >= 4:
-                                release_year = rdate[:4]
-            except Exception as exc:
-                logger.warning("iTunes genre lookup failed for '%s - %s': %s", artist, title, exc)
+    if not genre or not release_year:
+        try:
+            params = {
+                "term": f"{artist} {title}",
+                "media": "music",
+                "entity": "song",
+                "limit": "1",
+            }
+            async with http.get("https://itunes.apple.com/search", params=params, timeout=timeout) as resp:
+                if resp.status == 200:
+                    payload = await resp.json(content_type=None)
+                    items = payload.get("results") or []
+                    if items:
+                        first = items[0]
+                        genre = genre or first.get("primaryGenreName")
+                        rdate = (first.get("releaseDate") or "").strip()
+                        if not release_year and len(rdate) >= 4:
+                            release_year = rdate[:4]
+        except Exception as exc:
+            logger.warning("iTunes genre lookup failed for '%s - %s': %s", artist, title, exc)
 
     return genre, release_year
 
@@ -101,12 +103,12 @@ async def _search_deezer(query: str, limit: int = 10) -> list[SearchCandidate]:
     candidates: list[SearchCandidate] = []
 
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as http:
-            async with http.get(url, params=params) as resp:
-                if resp.status != 200:
-                    logger.warning("Deezer search returned HTTP %s", resp.status)
-                    return []
-                payload = await resp.json()
+        http = get_http_session()
+        async with http.get(url, params=params, timeout=timeout) as resp:
+            if resp.status != 200:
+                logger.warning("Deezer search returned HTTP %s", resp.status)
+                return []
+            payload = await resp.json()
     except Exception as exc:
         logger.warning("Deezer search failed: %s", exc)
         return []
@@ -146,11 +148,11 @@ async def _search_itunes(query: str, limit: int = 10) -> list[SearchCandidate]:
     candidates: list[SearchCandidate] = []
 
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as http:
-            async with http.get(url, params=params) as resp:
-                if resp.status != 200:
-                    return []
-                payload = await resp.json(content_type=None)
+        http = get_http_session()
+        async with http.get(url, params=params, timeout=timeout) as resp:
+            if resp.status != 200:
+                return []
+            payload = await resp.json(content_type=None)
     except Exception as exc:
         logger.warning("iTunes search failed: %s", exc)
         return []

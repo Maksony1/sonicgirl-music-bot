@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import shutil
+import time
+from collections import OrderedDict
 from pathlib import Path
 
 from aiogram import Bot
@@ -38,6 +40,50 @@ logger = logging.getLogger(__name__)
 _AUDIO_CACHE_DIR = TMP_AUDIO_DIR / "webapp_cache"
 _track_locks: dict[int, asyncio.Lock] = {}
 _MAX_CACHED_FILES = 25
+
+# In-memory LRU cache for /api/track/{id} (lyrics + synced LRC + similar + links)
+_TRACK_DETAIL_CACHE: OrderedDict[int, tuple[float, dict]] = OrderedDict()
+_TRACK_DETAIL_MAX = 100
+_TRACK_DETAIL_TTL_SEC = 1800.0
+_prefetch_tasks: set[asyncio.Task] = set()
+
+
+def _get_cached_track_detail(track_id: int) -> dict | None:
+    entry = _TRACK_DETAIL_CACHE.get(track_id)
+    if entry is None:
+        return None
+    ts, payload = entry
+    if time.monotonic() - ts > _TRACK_DETAIL_TTL_SEC:
+        _TRACK_DETAIL_CACHE.pop(track_id, None)
+        return None
+    _TRACK_DETAIL_CACHE.move_to_end(track_id)
+    return payload
+
+
+def _set_cached_track_detail(track_id: int, payload: dict) -> None:
+    _TRACK_DETAIL_CACHE[track_id] = (time.monotonic(), payload)
+    _TRACK_DETAIL_CACHE.move_to_end(track_id)
+    while len(_TRACK_DETAIL_CACHE) > _TRACK_DETAIL_MAX:
+        _TRACK_DETAIL_CACHE.popitem(last=False)
+
+
+def _schedule_audio_prefetch(bot: Bot | None, track: Track) -> None:
+    """Warm webapp_cache in background when track already has a Telegram file_id."""
+    if bot is None or not track.telegram_file_id:
+        return
+    cached_path = _AUDIO_CACHE_DIR / f"track_{track.id}.mp3"
+    if cached_path.exists() and cached_path.stat().st_size > 10_000:
+        return
+
+    async def _warm() -> None:
+        try:
+            await _ensure_local_audio(bot, track)
+        except Exception:
+            pass
+
+    task = asyncio.create_task(_warm())
+    _prefetch_tasks.add(task)
+    task.add_done_callback(_prefetch_tasks.discard)
 
 
 def _get_track_lock(track_id: int) -> asyncio.Lock:
@@ -178,10 +224,17 @@ async def handle_track_detail(request: web.Request) -> web.Response:
     except ValueError:
         return web.json_response({"error": "Invalid track_id"}, status=400)
 
+    bot: Bot | None = request.app.get("bot")
+    cached_payload = _get_cached_track_detail(track_id)
+    if cached_payload is not None:
+        return web.json_response(cached_payload)
+
     async with async_session_factory() as session:
         track = await get_track_by_id(session, track_id)
         if track is None:
             return web.json_response({"error": "Track not found"}, status=404)
+
+        _schedule_audio_prefetch(bot, track)
 
         plain_task = asyncio.create_task(
             fetch_lrclib_lyrics(track.artist, track.title, duration_sec=track.duration_sec)
@@ -250,40 +303,40 @@ async def handle_track_detail(request: web.Request) -> web.Response:
                 lyrics=plain,
             )
 
-    return web.json_response(
-        {
-            "id": track.id,
-            "title": track.title,
-            "artist": track.artist,
-            "album": track.album,
-            "genre": track.genre,
-            "release_year": track.release_year,
-            "duration_sec": track.duration_sec,
-            "cover_url": track.cover_url or "/static/bot_avatar.jpg",
-            "audio_url": f"/api/audio/{track.id}",
-            "apple_music_url": apple_url,
-            "spotify_url": spotify_url,
-            "youtube_url": youtube_url,
-            "lyrics": plain,
-            "synced_lines": synced_lines,
-            "similar": [
-                {
-                    "db_track_id": s.db_track_id,
-                    "title": s.title,
-                    "artist": s.artist,
-                    "album": s.album,
-                    "duration_sec": s.duration_sec,
-                    "cover_url": s.cover_url or "/static/bot_avatar.jpg",
-                    "preview_url": s.preview_url,
-                    "source_url": s.source_url,
-                    "deezer_id": s.deezer_id,
-                    "album_id": s.album_id,
-                    "cached": s.has_cached_audio,
-                }
-                for s in similar
-            ],
-        }
-    )
+    payload = {
+        "id": track.id,
+        "title": track.title,
+        "artist": track.artist,
+        "album": track.album,
+        "genre": track.genre,
+        "release_year": track.release_year,
+        "duration_sec": track.duration_sec,
+        "cover_url": track.cover_url or "/static/bot_avatar.jpg",
+        "audio_url": f"/api/audio/{track.id}",
+        "apple_music_url": apple_url,
+        "spotify_url": spotify_url,
+        "youtube_url": youtube_url,
+        "lyrics": plain,
+        "synced_lines": synced_lines,
+        "similar": [
+            {
+                "db_track_id": s.db_track_id,
+                "title": s.title,
+                "artist": s.artist,
+                "album": s.album,
+                "duration_sec": s.duration_sec,
+                "cover_url": s.cover_url or "/static/bot_avatar.jpg",
+                "preview_url": s.preview_url,
+                "source_url": s.source_url,
+                "deezer_id": s.deezer_id,
+                "album_id": s.album_id,
+                "cached": s.has_cached_audio,
+            }
+            for s in similar
+        ],
+    }
+    _set_cached_track_detail(track.id, payload)
+    return web.json_response(payload)
 
 
 async def handle_open_candidate(request: web.Request) -> web.Response:

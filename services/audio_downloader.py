@@ -12,6 +12,7 @@ import aiohttp
 import yt_dlp
 
 from configs.config import TMP_AUDIO_DIR, settings
+from services.http_client import get_http_session
 
 logger = logging.getLogger(__name__)
 
@@ -50,10 +51,10 @@ async def download_bytes(url: str, timeout_sec: int = 12) -> bytes | None:
         return None
     timeout = aiohttp.ClientTimeout(total=timeout_sec)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as http:
-            async with http.get(url) as resp:
-                if resp.status == 200:
-                    return await resp.read()
+        http = get_http_session()
+        async with http.get(url, timeout=timeout) as resp:
+            if resp.status == 200:
+                return await resp.read()
     except Exception as exc:
         logger.warning("Failed to download bytes from %s: %s", url, exc)
     return None
@@ -74,43 +75,45 @@ async def fetch_fresh_preview_bytes(
 
     timeout = aiohttp.ClientTimeout(total=8)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as http:
-            fresh_url: str | None = None
-            if deezer_id:
-                async with http.get(f"https://api.deezer.com/track/{deezer_id}") as resp:
-                    if resp.status == 200:
-                        fresh_url = (await resp.json()).get("preview")
-            if not fresh_url and artist and title:
-                async with http.get(
-                    "https://api.deezer.com/search",
-                    params={"q": f"{artist} {title}", "limit": "1"},
-                ) as resp:
-                    if resp.status == 200:
-                        items = (await resp.json()).get("data") or []
-                        if items:
-                            fresh_url = items[0].get("preview")
-            if fresh_url:
-                async with http.get(fresh_url) as r2:
-                    if r2.status == 200:
-                        raw = await r2.read()
-                        if len(raw) > 5_000:
-                            return raw
+        http = get_http_session()
+        fresh_url: str | None = None
+        if deezer_id:
+            async with http.get(f"https://api.deezer.com/track/{deezer_id}", timeout=timeout) as resp:
+                if resp.status == 200:
+                    fresh_url = (await resp.json()).get("preview")
+        if not fresh_url and artist and title:
+            async with http.get(
+                "https://api.deezer.com/search",
+                params={"q": f"{artist} {title}", "limit": "1"},
+                timeout=timeout,
+            ) as resp:
+                if resp.status == 200:
+                    items = (await resp.json()).get("data") or []
+                    if items:
+                        fresh_url = items[0].get("preview")
+        if fresh_url:
+            async with http.get(fresh_url, timeout=timeout) as r2:
+                if r2.status == 200:
+                    raw = await r2.read()
+                    if len(raw) > 5_000:
+                        return raw
 
-            if artist and title:
-                async with http.get(
-                    "https://itunes.apple.com/search",
-                    params={"term": f"{artist} {title}", "media": "music", "entity": "song", "limit": "3"},
-                ) as resp:
-                    if resp.status == 200:
-                        results = (await resp.json(content_type=None)).get("results") or []
-                        for item in results:
-                            p_url = item.get("previewUrl")
-                            if p_url:
-                                async with http.get(p_url) as r3:
-                                    if r3.status == 200:
-                                        raw = await r3.read()
-                                        if len(raw) > 5_000:
-                                            return raw
+        if artist and title:
+            async with http.get(
+                "https://itunes.apple.com/search",
+                params={"term": f"{artist} {title}", "media": "music", "entity": "song", "limit": "3"},
+                timeout=timeout,
+            ) as resp:
+                if resp.status == 200:
+                    results = (await resp.json(content_type=None)).get("results") or []
+                    for item in results:
+                        p_url = item.get("previewUrl")
+                        if p_url:
+                            async with http.get(p_url, timeout=timeout) as r3:
+                                if r3.status == 200:
+                                    raw = await r3.read()
+                                    if len(raw) > 5_000:
+                                        return raw
     except Exception as exc:
         logger.warning("Fresh preview lookup failed for '%s - %s': %s", artist, title, exc)
     return None
@@ -355,6 +358,7 @@ def _download_sync(
                         {
                             "key": "FFmpegExtractAudio",
                             "preferredcodec": "mp3",
+                            "preferredquality": "128",
                         }
                     ],
                 }
@@ -429,7 +433,7 @@ def _download_sync(
                     or "403" in err_low
                 ):
                     youtube_blocked = True
-                    _YOUTUBE_BLOCKED_UNTIL = time.monotonic() + 600.0
+                    _YOUTUBE_BLOCKED_UNTIL = time.monotonic() + 3600.0
                     break
 
     if fallback_silenced is not None:
