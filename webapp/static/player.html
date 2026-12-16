@@ -200,6 +200,9 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     } catch (_) {}
     if (EQ_PRESETS[eqState.preset]) eqState.gains = [...EQ_PRESETS[eqState.preset].gains];
 
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+      || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
     let audioCtx = null;
     let preampNode = null;
     let audioSource = null;
@@ -209,8 +212,60 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     let eqInitFailed = false;
     let currentAudioUrl = "";
 
+    // Mobile WebView fallback: decoded AudioBufferSourceNode avoids createMediaElementSource silence/stop bug
+    let bufferMode = false;
+    let decodedTrackId = null;
+    let decodedBuffer = null;
+    let bufSource = null;
+    let bufPlaying = false;
+    let bufOffset = 0;
+    let bufStartedAt = 0;
+    let bufLoading = false;
+
     function hasActiveEq() {
       return eqState.gains.some((g) => Math.abs(Number(g) || 0) > 0.01);
+    }
+
+    function getCurrentTime() {
+      if (bufferMode) {
+        if (bufPlaying && audioCtx) {
+          const dur = decodedBuffer ? decodedBuffer.duration : 9999;
+          return Math.min(dur, Math.max(0, bufOffset + (audioCtx.currentTime - bufStartedAt) * eqState.rate));
+        }
+        return bufOffset;
+      }
+      return audio.currentTime || 0;
+    }
+
+    function getDuration() {
+      if (bufferMode && decodedBuffer) return decodedBuffer.duration;
+      return isFinite(audio.duration) ? audio.duration : 0;
+    }
+
+    function isPlaying() {
+      return bufferMode ? bufPlaying : !audio.paused;
+    }
+
+    function stopBufSource() {
+      if (bufSource) {
+        try {
+          bufSource.onended = null;
+          bufSource.stop();
+          bufSource.disconnect();
+        } catch (_) {}
+        bufSource = null;
+      }
+    }
+
+    function resetBufferEngine() {
+      stopBufSource();
+      bufferMode = false;
+      bufPlaying = false;
+      bufOffset = 0;
+      bufStartedAt = 0;
+      decodedBuffer = null;
+      decodedTrackId = null;
+      bufLoading = false;
     }
 
     // Запас гучності під підсилення, щоб лімітер не з'їдав бас
@@ -218,56 +273,172 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
       return Math.pow(10, (-0.5 * Math.max(0, ...eqState.gains)) / 20);
     }
 
-    function initAudioEngine() {
-      if (audioCtx || eqInitFailed) {
-        if (audioCtx && audioCtx.state === "suspended") {
-          audioCtx.resume().catch(() => {});
+    function ensureAudioGraph(attachMediaElement) {
+      if (eqInitFailed) return false;
+      if (navigator.audioSession) {
+        try { navigator.audioSession.type = "playback"; } catch (_) {}
+      }
+      if (!audioCtx) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) {
+          eqInitFailed = true;
+          return false;
+        }
+        try {
+          audioCtx = new Ctx();
+          eqFilters = EQ_BAND_META.map((meta, idx) => {
+            const f = audioCtx.createBiquadFilter();
+            f.type = meta.type;
+            f.frequency.value = meta.freq;
+            if (meta.type === "peaking") f.Q.value = 1.0;
+            f.gain.value = eqState.gains[idx] || 0;
+            return f;
+          });
+          const comp = audioCtx.createDynamicsCompressor();
+          comp.threshold.value = -1.5;
+          comp.knee.value = 0;
+          comp.ratio.value = 20;
+          comp.attack.value = 0.003;
+          comp.release.value = 0.25;
+          preampNode = audioCtx.createGain();
+          preampNode.gain.value = preampValue();
+          analyserNode = audioCtx.createAnalyser();
+          analyserNode.fftSize = 64;
+          spectrumData = new Uint8Array(analyserNode.frequencyBinCount);
+
+          let prev = preampNode;
+          for (const f of eqFilters) {
+            prev.connect(f);
+            prev = f;
+          }
+          prev.connect(comp);
+          comp.connect(analyserNode);
+          analyserNode.connect(audioCtx.destination);
+        } catch (_) {
+          eqInitFailed = true;
+          return false;
+        }
+      }
+      if (attachMediaElement && !audioSource && audioCtx && preampNode) {
+        try {
+          audioSource = audioCtx.createMediaElementSource(audio);
+          audioSource.connect(preampNode);
+        } catch (_) {
+          eqInitFailed = true;
+          return false;
+        }
+      }
+      if (audioCtx && audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      return Boolean(audioCtx && preampNode);
+    }
+
+    function startBufferAt(offsetSec) {
+      if (!decodedBuffer || !ensureAudioGraph(false)) return;
+      stopBufSource();
+      const clamped = Math.min(Math.max(0, offsetSec), Math.max(0, decodedBuffer.duration - 0.05));
+      const src = audioCtx.createBufferSource();
+      src.buffer = decodedBuffer;
+      src.playbackRate.value = eqState.rate;
+      src.connect(preampNode);
+      bufOffset = clamped;
+      bufStartedAt = audioCtx.currentTime;
+      bufPlaying = true;
+      src.onended = () => {
+        if (bufSource === src && bufPlaying) {
+          bufPlaying = false;
+          bufOffset = 0;
+          heroCard.classList.remove("playing");
+          cancelAnimationFrame(rafId);
+          syncLyricsFrame();
+        }
+      };
+      src.start(0, clamped);
+      bufSource = src;
+      heroCard.classList.add("playing");
+      setStatus("");
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(syncLyricsFrame);
+    }
+
+    function pauseBuffer() {
+      if (bufPlaying) {
+        bufOffset = getCurrentTime();
+        bufPlaying = false;
+      }
+      stopBufSource();
+      heroCard.classList.remove("playing");
+      cancelAnimationFrame(rafId);
+      syncLyricsFrame();
+    }
+
+    async function activateMobileBufferEq() {
+      if (!ensureAudioGraph(false)) return;
+      if (decodedBuffer && decodedTrackId === currentTrackId) {
+        if (!bufferMode) {
+          const t = audio.currentTime || 0;
+          const wasPlaying = !audio.paused;
+          bufferMode = true;
+          audio.pause();
+          bufOffset = t;
+          if (wasPlaying) startBufferAt(t);
         }
         return;
       }
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) {
-        eqInitFailed = true;
-        return;
-      }
+      if (bufLoading || !currentAudioUrl) return;
+      bufLoading = true;
+      const trackAtStart = currentTrackId;
+      setStatus("Підключаю еквалайзер", true);
       try {
-        audioCtx = new Ctx();
-        audioSource = audioCtx.createMediaElementSource(audio);
-        eqFilters = EQ_BAND_META.map((meta, idx) => {
-          const f = audioCtx.createBiquadFilter();
-          f.type = meta.type;
-          f.frequency.value = meta.freq;
-          if (meta.type === "peaking") f.Q.value = 1.0;
-          f.gain.value = eqState.gains[idx] || 0;
-          return f;
-        });
-        const comp = audioCtx.createDynamicsCompressor();
-        comp.threshold.value = -1.5;
-        comp.knee.value = 0;
-        comp.ratio.value = 20;
-        comp.attack.value = 0.003;
-        comp.release.value = 0.25;
-        preampNode = audioCtx.createGain();
-        preampNode.gain.value = preampValue();
-        analyserNode = audioCtx.createAnalyser();
-        analyserNode.fftSize = 64;
-        spectrumData = new Uint8Array(analyserNode.frequencyBinCount);
-
-        audioSource.connect(preampNode);
-        let prev = preampNode;
-        for (const f of eqFilters) {
-          prev.connect(f);
-          prev = f;
-        }
-        prev.connect(comp);
-        comp.connect(analyserNode);
-        analyserNode.connect(audioCtx.destination);
-
-        if (audioCtx.state === "suspended") {
-          audioCtx.resume().catch(() => {});
+        const resp = await fetch(currentAudioUrl);
+        if (!resp.ok) throw new Error("fetch failed");
+        const arrBuf = await resp.arrayBuffer();
+        const decoded = await audioCtx.decodeAudioData(arrBuf.slice(0));
+        if (trackAtStart !== currentTrackId) return;
+        decodedBuffer = decoded;
+        decodedTrackId = currentTrackId;
+        const t = audio.currentTime || 0;
+        const wasPlaying = !audio.paused;
+        bufferMode = true;
+        audio.pause();
+        bufOffset = t;
+        if (wasPlaying) {
+          startBufferAt(t);
+        } else {
+          setStatus("");
         }
       } catch (_) {
-        eqInitFailed = true;
+        setStatus("");
+      } finally {
+        bufLoading = false;
+      }
+    }
+
+    function initAudioEngine() {
+      if (isMobile) {
+        activateMobileBufferEq();
+        return;
+      }
+      ensureAudioGraph(true);
+    }
+
+    function seekTo(t, autoplay = false) {
+      const maxT = getDuration() || 9999;
+      const clamped = Math.min(Math.max(0, t), maxT);
+      if (bufferMode && decodedBuffer) {
+        if (bufPlaying || autoplay) {
+          startBufferAt(clamped);
+        } else {
+          bufOffset = clamped;
+          syncLyricsFrame();
+        }
+      } else {
+        audio.currentTime = clamped;
+        if (autoplay) {
+          audio.play().catch(() => {});
+        }
+        syncLyricsFrame();
       }
     }
 
@@ -278,8 +449,15 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     }
 
     function applyPlaybackRate(rate) {
+      if (bufferMode && bufPlaying && audioCtx) {
+        bufOffset = getCurrentTime();
+        bufStartedAt = audioCtx.currentTime;
+      }
       eqState.rate = rate;
       audio.playbackRate = rate;
+      if (bufSource) {
+        bufSource.playbackRate.value = rate;
+      }
       const preserve = Math.abs(rate - 1) < 0.01;
       if ("preservesPitch" in audio) audio.preservesPitch = preserve;
       if ("webkitPreservesPitch" in audio) audio.webkitPreservesPitch = preserve;
@@ -371,11 +549,12 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
       const bars = 24;
       const gap = 4;
       const bw = (w - gap * (bars + 1)) / bars;
-      if (analyserNode && spectrumData && !audio.paused) {
+      const playingNow = isPlaying();
+      if (analyserNode && spectrumData && playingNow) {
         analyserNode.getByteFrequencyData(spectrumData);
       }
       for (let i = 0; i < bars; i++) {
-        const raw = analyserNode && spectrumData && !audio.paused ? spectrumData[i] / 255 : 0.08 + 0.04 * Math.sin(i * 0.6);
+        const raw = analyserNode && spectrumData && playingNow ? spectrumData[i] / 255 : 0.08 + 0.04 * Math.sin(i * 0.6);
         const bh = Math.max(4, raw * (h - 12));
         const x = gap + i * (bw + gap);
         const y = h - bh - 5;
@@ -450,7 +629,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
           el.classList.toggle("hidden", k !== target);
         });
         if (target === "eq") {
-          if (!audio.paused) initAudioEngine();
+          if (isPlaying()) initAudioEngine();
           drawSpectrum();
         }
       });
@@ -478,9 +657,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
           el.addEventListener("click", () => {
             const t = parseFloat(el.dataset.time || "0");
             if (isFinite(t)) {
-              audio.currentTime = t;
-              audio.play().catch(() => {});
-              syncLyricsFrame();
+              seekTo(t, true);
             }
           });
         });
@@ -609,11 +786,12 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     }
 
     function syncLyricsFrame() {
-      const t = audio.currentTime || 0;
-      if (!isSeeking && isFinite(audio.duration) && audio.duration > 0) {
-        seekBar.max = audio.duration;
+      const t = getCurrentTime();
+      const dur = getDuration();
+      if (!isSeeking && isFinite(dur) && dur > 0) {
+        seekBar.max = dur;
         seekBar.value = t;
-        durTime.textContent = fmtTime(audio.duration);
+        durTime.textContent = fmtTime(dur);
       }
       curTime.textContent = fmtTime(t);
       paintSeek();
@@ -644,17 +822,23 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
         }
       }
 
-      if (!audio.paused) {
+      if (isPlaying()) {
         drawSpectrum();
         rafId = requestAnimationFrame(syncLyricsFrame);
       }
     }
 
     audio.addEventListener("play", () => {
-      if (audioCtx && audioCtx.state === "suspended") {
-        audioCtx.resume().catch(() => {});
-      } else if (!audioCtx && hasActiveEq()) {
-        initAudioEngine();
+      if (bufferMode) {
+        audio.pause();
+        return;
+      }
+      if (!isMobile) {
+        if (audioCtx && audioCtx.state === "suspended") {
+          audioCtx.resume().catch(() => {});
+        } else if (!audioCtx && hasActiveEq()) {
+          initAudioEngine();
+        }
       }
       if (Math.abs(eqState.rate - 1) > 0.01) {
         applyPlaybackRate(eqState.rate);
@@ -666,6 +850,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     });
 
     audio.addEventListener("pause", () => {
+      if (bufferMode) return;
       heroCard.classList.remove("playing");
       cancelAnimationFrame(rafId);
       syncLyricsFrame();
@@ -705,6 +890,14 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
 
     playBtn.addEventListener("click", async () => {
       if (!audio.src && !currentAudioUrl) return;
+      if (bufferMode && decodedBuffer) {
+        if (bufPlaying) {
+          pauseBuffer();
+        } else {
+          startBufferAt(bufOffset);
+        }
+        return;
+      }
       if (!audio.paused) {
         audio.pause();
         return;
@@ -718,6 +911,9 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
       }
       if (audioCtx && audioCtx.state === "suspended") {
         audioCtx.resume().catch(() => {});
+      }
+      if (isMobile && hasActiveEq()) {
+        ensureAudioGraph(false);
       }
       try {
         await audio.play();
@@ -737,14 +933,11 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     });
 
     document.getElementById("back10").addEventListener("click", () => {
-      audio.currentTime = Math.max(0, (audio.currentTime || 0) - 10);
-      syncLyricsFrame();
+      seekTo(getCurrentTime() - 10, false);
     });
 
     document.getElementById("fwd10").addEventListener("click", () => {
-      const maxT = isFinite(audio.duration) ? audio.duration : 9999;
-      audio.currentTime = Math.min(maxT, (audio.currentTime || 0) + 10);
-      syncLyricsFrame();
+      seekTo(getCurrentTime() + 10, false);
     });
 
     seekBar.addEventListener("input", () => {
@@ -754,12 +947,14 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     });
 
     seekBar.addEventListener("change", () => {
-      audio.currentTime = parseFloat(seekBar.value);
       isSeeking = false;
-      syncLyricsFrame();
+      seekTo(parseFloat(seekBar.value), false);
     });
 
     async function loadTrack(trackId, autoplay = false) {
+      resetBufferEngine();
+      audio.pause();
+      heroCard.classList.remove("playing");
       currentTrackId = trackId;
       lyricsViewMode = "synced";
       setStatus("Завантажую трек і синхронний текст", true);
