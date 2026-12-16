@@ -9,7 +9,7 @@
   <style>
 :root{--bg:#0e0b18;--text:#f6f3fb;--muted:#9d96b3;--line:rgba(255,255,255,.09);--soft:rgba(255,255,255,.06);--accent:#ff7ac8}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{height:100%}
+html,body{height:100%;height:var(--tg-viewport-stable-height,100dvh)}
 body{margin:0;background:var(--bg);color:var(--text);font-family:Manrope,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:hidden}
 button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
 button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -24,9 +24,9 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(-
 .artist{margin:0 0 6px;font-size:15px;font-weight:600;color:var(--accent)}
 .album,.genre{margin:0;font-size:12px;color:var(--muted)}
 .progress-wrap{margin-top:18px}
-input[type=range]{--p:0%;display:block;width:100%;height:20px;margin:0;appearance:none;-webkit-appearance:none;background:transparent;cursor:pointer}
+input[type=range]{--p:0%;display:block;width:100%;height:32px;margin:0;appearance:none;-webkit-appearance:none;background:transparent;cursor:pointer;touch-action:none}
 input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:4px;background:linear-gradient(90deg,var(--text) var(--p),rgba(255,255,255,.16) var(--p))}
-input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;margin-top:-4px;border-radius:50%;background:var(--text)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-7px;border-radius:50%;background:var(--text);box-shadow:0 2px 6px rgba(0,0,0,.45)}
 .times{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
 .controls{display:flex;justify-content:center;align-items:center;gap:36px}
 .ic{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
@@ -47,10 +47,11 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
 .mini-wave span:nth-child(4){animation-delay:.15s}
 @keyframes bounce{to{height:12px}}
 .anim-dots{display:inline-block;width:14px;text-align:left}
-.tabs{display:flex;justify-content:space-between;border-bottom:1px solid var(--line);margin-top:4px}
-.tab-btn{padding:12px 4px 11px;font-size:12.5px;font-weight:700;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
+.tabs{display:flex;justify-content:space-between;gap:6px;overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--line);margin-top:4px}
+.tabs::-webkit-scrollbar{display:none}
+.tab-btn{padding:12px 4px 11px;font-size:12.5px;font-weight:700;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap;flex-shrink:0}
 .tab-btn.active{color:var(--text);border-bottom-color:var(--accent)}
-.panel{position:relative;flex:1;min-height:240px;overflow-y:auto;padding:12px 0 24px;scrollbar-width:none}
+.panel{position:relative;flex:1;min-height:200px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:12px 0 calc(24px + env(safe-area-inset-bottom,0px));scrollbar-width:none}
 .lyric-line{padding:8px 0;font-size:19px;font-weight:700;line-height:1.4;color:rgba(246,243,251,.32);cursor:pointer;transition:color .2s}
 .lyric-line.active{color:var(--text)}
 .plain-lyrics{white-space:pre-wrap;font-size:15px;line-height:1.7}
@@ -148,6 +149,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
       tg.ready();
       tg.expand();
       try {
+        if (tg.disableVerticalSwipes) tg.disableVerticalSwipes();
         tg.setHeaderColor("#0e0b18");
         tg.setBackgroundColor("#0e0b18");
       } catch (_) {}
@@ -328,7 +330,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
           return false;
         }
       }
-      if (audioCtx && audioCtx.state === "suspended") {
+      if (audioCtx && audioCtx.state !== "running") {
         audioCtx.resume().catch(() => {});
       }
       return Boolean(audioCtx && preampNode);
@@ -336,6 +338,9 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
 
     function startBufferAt(offsetSec) {
       if (!decodedBuffer || !ensureAudioGraph(false)) return;
+      if (audioCtx.state !== "running") {
+        audioCtx.resume().catch(() => {});
+      }
       stopBufSource();
       const clamped = Math.min(Math.max(0, offsetSec), Math.max(0, decodedBuffer.duration - 0.05));
       const src = audioCtx.createBufferSource();
@@ -747,6 +752,14 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
             : `<div class="platform-row off">${label}<small>на жаль, я його не знайшла там</small></div>`
         )
         .join("");
+      panels.links.querySelectorAll("a.platform-row[href]").forEach((link) => {
+        link.addEventListener("click", (e) => {
+          if (tg && tg.openLink) {
+            e.preventDefault();
+            tg.openLink(link.href);
+          }
+        });
+      });
     }
 
     async function loadLibrary() {
@@ -940,16 +953,22 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
       seekTo(getCurrentTime() + 10, false);
     });
 
+    function commitSeek() {
+      if (!isSeeking) return;
+      isSeeking = false;
+      seekTo(parseFloat(seekBar.value), false);
+    }
+
     seekBar.addEventListener("input", () => {
       isSeeking = true;
       paintSeek();
       curTime.textContent = fmtTime(parseFloat(seekBar.value));
     });
 
-    seekBar.addEventListener("change", () => {
-      isSeeking = false;
-      seekTo(parseFloat(seekBar.value), false);
-    });
+    seekBar.addEventListener("change", commitSeek);
+    seekBar.addEventListener("pointerup", commitSeek);
+    seekBar.addEventListener("touchend", commitSeek);
+    seekBar.addEventListener("touchcancel", commitSeek);
 
     function highlightCurrentInLibrary() {
       panels.library.querySelectorAll(".track-item").forEach((el) => {
@@ -974,7 +993,12 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
         applyPlaybackRate(eqState.rate);
       }
       if (autoplay) {
-        audio.play().catch(() => {});
+        if (isMobile && hasActiveEq()) ensureAudioGraph(false);
+        audio.play().then(() => {
+          if (hasActiveEq()) initAudioEngine();
+        }).catch(() => {
+          setStatus("Трек готовий — натисни Play");
+        });
       }
 
       try {
@@ -1009,7 +1033,9 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
         } else {
           highlightCurrentInLibrary();
         }
-        setStatus("");
+        if (!audio.error && !bufLoading) {
+          setStatus("");
+        }
       } catch (err) {
         setStatus("Помилка завантаження треку.");
       }
