@@ -339,6 +339,7 @@ async def handle_track_audio(request: web.Request) -> web.StreamResponse:
         headers={
             "Content-Type": "audio/mpeg",
             "Accept-Ranges": "bytes",
+            "Access-Control-Allow-Origin": "*",
             "Cache-Control": "public, max-age=3600",
         },
     )

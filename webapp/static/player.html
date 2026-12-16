@@ -140,7 +140,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     </div>
   </div>
 
-  <audio id="audio" preload="metadata" playsinline></audio>
+  <audio id="audio" preload="auto" playsinline webkit-playsinline crossorigin="anonymous"></audio>
 
   <script>
     const tg = window.Telegram && window.Telegram.WebApp;
@@ -207,6 +207,11 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     let analyserNode = null;
     let spectrumData = null;
     let eqInitFailed = false;
+    let currentAudioUrl = "";
+
+    function hasActiveEq() {
+      return eqState.gains.some((g) => Math.abs(Number(g) || 0) > 0.01);
+    }
 
     // Запас гучності під підсилення, щоб лімітер не з'їдав бас
     function preampValue() {
@@ -349,7 +354,6 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
 
       document.querySelectorAll("#vibeBtns .eq-pill").forEach((btn) => {
         btn.addEventListener("click", () => {
-          initAudioEngine();
           applyPlaybackRate(parseFloat(btn.dataset.rate));
         });
       });
@@ -446,6 +450,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
           el.classList.toggle("hidden", k !== target);
         });
         if (target === "eq") {
+          if (!audio.paused) initAudioEngine();
           drawSpectrum();
         }
       });
@@ -646,7 +651,14 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
     }
 
     audio.addEventListener("play", () => {
-      initAudioEngine();
+      if (audioCtx && audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      } else if (!audioCtx && hasActiveEq()) {
+        initAudioEngine();
+      }
+      if (Math.abs(eqState.rate - 1) > 0.01) {
+        applyPlaybackRate(eqState.rate);
+      }
       heroCard.classList.add("playing");
       setStatus("");
       cancelAnimationFrame(rafId);
@@ -669,6 +681,9 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
         seekBar.max = audio.duration;
         durTime.textContent = fmtTime(audio.duration);
       }
+      if (Math.abs(eqState.rate - 1) > 0.01) {
+        applyPlaybackRate(eqState.rate);
+      }
       setStatus("");
     });
 
@@ -688,15 +703,36 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
       setStatus("Не вдалося завантажити аудіо.");
     });
 
-    playBtn.addEventListener("click", () => {
-      if (!audio.src) return;
-      initAudioEngine();
-      if (audio.paused) {
-        audio.play().catch(() => {
-          setStatus("Натисни кнопку відтворення ще раз.");
-        });
-      } else {
+    playBtn.addEventListener("click", async () => {
+      if (!audio.src && !currentAudioUrl) return;
+      if (!audio.paused) {
         audio.pause();
+        return;
+      }
+      if (audio.error || audio.networkState === 3) {
+        audio.src = currentAudioUrl || audio.src;
+        audio.load();
+      }
+      if (audio.readyState < 2) {
+        setStatus("Завантажую аудіо", true);
+      }
+      if (audioCtx && audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      try {
+        await audio.play();
+        if (hasActiveEq()) {
+          initAudioEngine();
+        }
+      } catch (err) {
+        try {
+          audio.src = currentAudioUrl || audio.src;
+          audio.load();
+          await audio.play();
+          if (hasActiveEq()) initAudioEngine();
+        } catch (_) {
+          setStatus("Натисни кнопку відтворення ще раз.");
+        }
       }
     });
 
@@ -748,9 +784,12 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;heigh
         curTime.textContent = "0:00";
         durTime.textContent = fmtTime(data.duration_sec || 0);
 
-        audio.src = data.audio_url;
+        currentAudioUrl = data.audio_url;
+        audio.src = currentAudioUrl;
         audio.load();
-        applyPlaybackRate(eqState.rate);
+        if (Math.abs(eqState.rate - 1) > 0.01) {
+          applyPlaybackRate(eqState.rate);
+        }
         if (autoplay) {
           audio.play().catch(() => {});
         }
