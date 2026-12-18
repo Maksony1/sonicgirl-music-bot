@@ -173,10 +173,10 @@ async def fetch_lyrics_by_shazam_key(shazam_key: str) -> str | None:
         await shazam.close()
 
 
-async def fetch_lrclib_lyrics(
+async def fetch_lrclib_lyrics_with_duration(
     artist: str, title: str, *, duration_sec: int | None = None
-) -> tuple[str | None, str | None]:
-    """Fetch (plain_lyrics, synced_lrc) from LRCLIB, preferring closest duration match."""
+) -> tuple[str | None, str | None, float | None]:
+    """Fetch (plain_lyrics, synced_lrc, lrc_duration_sec) from LRCLIB."""
     import aiohttp
     from services.http_client import get_http_session
 
@@ -190,10 +190,10 @@ async def fetch_lrclib_lyrics(
             timeout=timeout,
         ) as resp:
             if resp.status != 200:
-                return None, None
+                return None, None, None
             items = await resp.json()
             if not isinstance(items, list) or not items:
-                return None, None
+                return None, None, None
 
             synced_items = [x for x in items if x.get("syncedLyrics")]
             if synced_items:
@@ -202,14 +202,28 @@ async def fetch_lrclib_lyrics(
                         key=lambda x: abs((x.get("duration") or duration_sec) - duration_sec)
                     )
                 best = synced_items[0]
-                return best.get("plainLyrics") or None, best.get("syncedLyrics")
+                dur_val = best.get("duration")
+                lrc_dur = float(dur_val) if dur_val and float(dur_val) > 0 else None
+                return best.get("plainLyrics") or None, best.get("syncedLyrics"), lrc_dur
 
             for item in items:
                 if item.get("plainLyrics"):
-                    return item.get("plainLyrics"), None
+                    dur_val = item.get("duration")
+                    lrc_dur = float(dur_val) if dur_val and float(dur_val) > 0 else None
+                    return item.get("plainLyrics"), None, lrc_dur
     except Exception as exc:
         logger.warning("LRCLIB lookup failed for '%s - %s': %s", artist, title, exc)
-    return None, None
+    return None, None, None
+
+
+async def fetch_lrclib_lyrics(
+    artist: str, title: str, *, duration_sec: int | None = None
+) -> tuple[str | None, str | None]:
+    """Fetch (plain_lyrics, synced_lrc) from LRCLIB, preferring closest duration match."""
+    plain, synced, _ = await fetch_lrclib_lyrics_with_duration(
+        artist, title, duration_sec=duration_sec
+    )
+    return plain, synced
 
 
 def parse_lrc_lines(synced_lrc: str) -> list[tuple[float, str]]:

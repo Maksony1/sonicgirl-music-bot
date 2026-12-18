@@ -28,7 +28,7 @@ from services.music_search import (
     resolve_platform_links,
 )
 from services.shazam_service import (
-    fetch_lrclib_lyrics,
+    fetch_lrclib_lyrics_with_duration,
     fetch_lyrics_by_shazam_key,
     fetch_lyrics_fallback,
     group_short_lrc_lines,
@@ -237,7 +237,9 @@ async def handle_track_detail(request: web.Request) -> web.Response:
         _schedule_audio_prefetch(bot, track)
 
         plain_task = asyncio.create_task(
-            fetch_lrclib_lyrics(track.artist, track.title, duration_sec=track.duration_sec)
+            fetch_lrclib_lyrics_with_duration(
+                track.artist, track.title, duration_sec=track.duration_sec
+            )
         )
         similar_task = asyncio.create_task(
             find_similar_tracks(
@@ -262,7 +264,9 @@ async def handle_track_detail(request: web.Request) -> web.Response:
             else None
         )
 
-        (lrc_plain, synced_lrc), similar = await asyncio.gather(plain_task, similar_task)
+        (lrc_plain, synced_lrc, lrc_duration), similar = await asyncio.gather(
+            plain_task, similar_task
+        )
 
         apple_url = track.apple_music_url
         spotify_url = track.spotify_url
@@ -318,6 +322,7 @@ async def handle_track_detail(request: web.Request) -> web.Response:
         "youtube_url": youtube_url,
         "lyrics": plain,
         "synced_lines": synced_lines,
+        "lrc_duration": lrc_duration,
         "similar": [
             {
                 "db_track_id": s.db_track_id,
