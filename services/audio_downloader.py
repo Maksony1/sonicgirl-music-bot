@@ -171,12 +171,16 @@ def _score_entry(
 
     if expected_duration_sec and expected_duration_sec > 0:
         diff = abs(dur - expected_duration_sec)
-        if diff <= 8:
-            score += 40.0
-        elif diff <= 20:
-            score += 15.0
+        if diff <= 1.5:
+            score += 70.0
+        elif diff <= 3.5:
+            score += 50.0
+        elif diff <= 6.0:
+            score += 25.0
+        elif diff <= 12.0:
+            score += 5.0
         else:
-            score -= min(diff, 60)
+            score -= min(diff * 1.5, 70.0)
 
     if dur < 60:
         score -= 15.0
@@ -455,6 +459,16 @@ async def download_track_mp3(
     diag_events: list[str] | None = None,
 ) -> DownloadedAudio | None:
     """Download a clean MP3 file in a worker thread with silence & quality checks."""
+    if not expected_duration_sec:
+        try:
+            from services.shazam_service import fetch_lrclib_lyrics_with_duration
+
+            _, _, lrc_dur = await fetch_lrclib_lyrics_with_duration(artist, title)
+            if lrc_dur and lrc_dur >= 45:
+                expected_duration_sec = int(round(lrc_dur))
+        except Exception:
+            pass
+
     return await asyncio.to_thread(
         _download_sync,
         artist,

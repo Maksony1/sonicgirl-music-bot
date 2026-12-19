@@ -57,10 +57,6 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
 .plain-lyrics{white-space:pre-wrap;font-size:15px;line-height:1.7}
 .empty{color:var(--muted);font-size:14px;text-align:center;padding-top:36px}
 .hint-tip{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;font-size:12px;color:var(--muted)}
-.sync-ctl{display:inline-flex;align-items:center;gap:4px}
-.sync-btn{padding:4px 8px;border-radius:99px;background:var(--soft);font-size:11px;font-weight:700;color:var(--text)}
-.sync-btn:active{background:var(--accent);color:var(--bg)}
-.sync-val{min-width:42px;text-align:center;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--accent);cursor:pointer}
 .mini-toggle{padding:6px 12px;border-radius:99px;background:var(--soft);font-size:12px;font-weight:600;color:var(--text)}
 .track-item{display:flex;align-items:center;gap:12px;margin:0 -8px;padding:7px 8px;border-radius:12px;cursor:pointer}
 .track-item:hover,.track-item.current{background:var(--soft)}
@@ -761,29 +757,12 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
 
     let lyricsViewMode = "synced";
     let lrcDurationSec = 0;
-    let lrcUserOffset = 0;
-
-    function loadLrcOffset(trackId) {
-      try {
-        const raw = localStorage.getItem(`sonicgirl_lrc_offset_${trackId}`);
-        const val = parseFloat(raw);
-        return isFinite(val) ? val : 0;
-      } catch (_) {
-        return 0;
-      }
-    }
-
-    function saveLrcOffset(trackId, val) {
-      try {
-        localStorage.setItem(`sonicgirl_lrc_offset_${trackId}`, String(val));
-      } catch (_) {}
-    }
 
     function getLrcScale() {
       const dur = getDuration();
       if (lrcDurationSec > 60 && dur > 60) {
         const relDiff = Math.abs(dur - lrcDurationSec) / lrcDurationSec;
-        // Компенсація зсуву темпу SoundCloud/YouTube відносно студійного LRC (1.5%..15%)
+        // Автоматична компенсація зсуву темпу SoundCloud/YouTube відносно студійного LRC
         if (relDiff >= 0.015 && relDiff <= 0.15) {
           return lrcDurationSec / dur;
         }
@@ -794,19 +773,13 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
     function getEffectiveLyricsTime(rawTime) {
       const latency = (audioCtx && (audioCtx.outputLatency || audioCtx.baseLatency)) || 0;
       const scale = getLrcScale();
-      return Math.max(0, (rawTime - latency) * scale + lrcUserOffset);
-    }
-
-    function formatSyncOffset(val) {
-      if (Math.abs(val) < 0.05) return "0.0с";
-      return `${val > 0 ? "+" : ""}${val.toFixed(1)}с`;
+      return Math.max(0, (rawTime - latency) * scale);
     }
 
     function renderLyricsPanel(data) {
       const box = panels.lyrics;
       syncedLines = data.synced_lines || [];
       lrcDurationSec = Number(data.lrc_duration) || 0;
-      lrcUserOffset = loadLrcOffset(data.id);
       activeLineIdx = -1;
 
       if (syncedLines.length > 0 && lyricsViewMode === "synced") {
@@ -819,31 +792,16 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
         const switchBtn = data.lyrics
           ? `<button id="toggleLyricsMode" class="mini-toggle" type="button">Повний текст</button>`
           : "";
-        const syncCtl = `<div class="sync-ctl" title="Зсув тексту відносно музики"><button id="lrcMinus" class="sync-btn" type="button">−0.5с</button><span id="lrcOffsetVal" class="sync-val">${formatSyncOffset(lrcUserOffset)}</span><button id="lrcPlus" class="sync-btn" type="button">+0.5с</button></div>`;
-        box.innerHTML = `<div class="hint-tip">${syncCtl}${switchBtn}</div>${htmlLines}`;
+        box.innerHTML = `<div class="hint-tip"><span>Натисни рядок для перемотки</span>${switchBtn}</div>${htmlLines}`;
         box.querySelectorAll(".lyric-line").forEach((el) => {
           el.addEventListener("click", () => {
             const lineTs = parseFloat(el.dataset.time || "0");
             if (isFinite(lineTs)) {
               const scale = getLrcScale();
-              const targetAudioTime = Math.max(0, (lineTs - lrcUserOffset) / scale);
-              seekTo(targetAudioTime, true);
+              seekTo(Math.max(0, lineTs / scale), true);
             }
           });
         });
-        const updateOffset = (nextVal) => {
-          lrcUserOffset = Math.round(Math.max(-15, Math.min(15, nextVal)) * 10) / 10;
-          saveLrcOffset(data.id, lrcUserOffset);
-          const valEl = document.getElementById("lrcOffsetVal");
-          if (valEl) valEl.textContent = formatSyncOffset(lrcUserOffset);
-          syncLyricsFrame();
-        };
-        const minusBtn = document.getElementById("lrcMinus");
-        const plusBtn = document.getElementById("lrcPlus");
-        const valBtn = document.getElementById("lrcOffsetVal");
-        if (minusBtn) minusBtn.addEventListener("click", () => updateOffset(lrcUserOffset - 0.5));
-        if (plusBtn) plusBtn.addEventListener("click", () => updateOffset(lrcUserOffset + 0.5));
-        if (valBtn) valBtn.addEventListener("click", () => updateOffset(0));
         const btn = document.getElementById("toggleLyricsMode");
         if (btn) {
           btn.addEventListener("click", () => {
